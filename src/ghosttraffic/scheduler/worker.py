@@ -127,14 +127,35 @@ class Worker:
                 return False
 
             v = ProfileVault(s)
-            profile = v.acquire(
-                worker_id=self.id,
-                state=ProfileState.active,
-                country=job.country,
-                device_type=DeviceType(job.device_type) if job.device_type else None,
-            )
+            # In direct (test) mode, don't enforce nursery aging — the test is
+            # about proving the pipeline works, not about realistic traffic
+            # patterns. Likewise relax the country+device filter progressively:
+            # try exact match first, then drop device, then drop country, then
+            # drop nursery/active distinction. Keeps small test runs on fresh
+            # profiles from stalling with "no eligible profile".
+            states_to_try = [ProfileState.active]
+            if self.direct_mode:
+                states_to_try.append(ProfileState.nursery)
+            dt = DeviceType(job.device_type) if job.device_type else None
+            profile = None
+            for st in states_to_try:
+                for ctry, dvt in [
+                    (job.country, dt),
+                    (job.country, None),
+                    (None, dt),
+                    (None, None),
+                ]:
+                    profile = v.acquire(worker_id=self.id, state=st,
+                                        country=ctry, device_type=dvt)
+                    if profile:
+                        break
+                if profile:
+                    break
             if not profile:
-                log.info("no eligible profile for job=%s", job.id)
+                log.info("no eligible profile for job=%s (states=%s country=%s "
+                         "device=%s) — run Housekeep or Generate more profiles",
+                         job.id, [s.value for s in states_to_try],
+                         job.country, job.device_type)
                 return False
             s.expunge(profile)
             pid = profile.id
