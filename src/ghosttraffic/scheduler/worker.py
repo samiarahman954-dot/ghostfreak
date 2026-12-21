@@ -217,9 +217,10 @@ class Worker:
                 s.add(session_row)
                 ProfileVault(s).release(
                     pid, success=result.success,
-                    ip_used=lease.verified_ip,
-                    asn=lease.verified_asn,
-                    sticky_token=lease.endpoint.sticky_token,
+                    ip_used=lease.verified_ip if lease else None,
+                    asn=lease.verified_asn if lease else None,
+                    sticky_token=(lease.endpoint.sticky_token
+                                  if lease and lease.endpoint else None),
                 )
                 prom.inc("gt_sessions_total",
                           {"outcome": "ok" if result.success else "fail"})
@@ -245,8 +246,21 @@ class Worker:
                         )
         except Exception as e:
             log.exception("worker crash: %r", e)
-            with db_session() as s:
-                ProfileVault(s).release(pid, success=False)
+            success = False
+            # Record to debug feed so chef sees the full stack in the Debug
+            # tab, not just a one-line crash message.
+            try:
+                from ghosttraffic.obs import debug as _dbg
+                _dbg.record_exception(e, source="log", kind=type(e).__name__,
+                                       detail={"worker_job": job.id,
+                                               "profile_id": str(pid)})
+            except Exception:
+                pass
+            try:
+                with db_session() as s:
+                    ProfileVault(s).release(pid, success=False)
+            except Exception:
+                pass
             await self._register_failure(job.campaign_id, camp,
                                          reason=f"crash:{e!r}")
         finally:
