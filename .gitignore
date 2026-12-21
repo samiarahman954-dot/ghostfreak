@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.data/
+.ghosttraffic/
+*.db
+*.db-journal
+.env
+dist-backend/
+build/dist/
+build/work/
+ui/node_modules/
+ui/renderer-dist/
+ui/dist-installer/
+*.egg-info/
+.venv/
