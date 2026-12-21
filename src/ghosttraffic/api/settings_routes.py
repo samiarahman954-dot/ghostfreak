@@ -14,6 +14,8 @@ each call (Adsterra API key, alert webhooks, RAM mode)."""
 
 from __future__ import annotations
 
+import functools
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +24,23 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ghosttraffic.security.auth import require_token
+
+_log = logging.getLogger(__name__)
+
+
+def _safe(fn):
+    """Convert unexpected errors to 422 with a readable message so UI toast
+    isn't a mystery '500'."""
+    @functools.wraps(fn)
+    def wrap(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except HTTPException:
+            raise
+        except Exception as e:
+            _log.exception("settings route %s failed", fn.__name__)
+            raise HTTPException(422, f"{fn.__name__}: {type(e).__name__}: {e}")
+    return wrap
 
 
 settings_router = APIRouter(prefix="/settings", tags=["settings"],
@@ -113,6 +132,7 @@ def _mask(k: str, v: str) -> str:
 
 
 @settings_router.get("")
+@_safe
 def get_settings() -> dict:
     env = _read_env()
     live = {k: env.get(k, os.environ.get(k, "")) for k in _KNOWN_KEYS}
@@ -131,6 +151,7 @@ class SettingsUpdate(BaseModel):
 
 
 @settings_router.post("")
+@_safe
 def post_settings(upd: SettingsUpdate) -> dict:
     existing = _read_env()
     for k, v in upd.values.items():
@@ -176,6 +197,7 @@ def post_settings(upd: SettingsUpdate) -> dict:
 
 
 @settings_router.get("/postback-url/{campaign_id}")
+@_safe
 def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:
     """Build the Adsterra S2S URL for a campaign — no CLI needed."""
     import hmac
