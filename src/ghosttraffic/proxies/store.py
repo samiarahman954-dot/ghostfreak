@@ -95,16 +95,30 @@ class _Pipe:
         self.ops = []
 
 
+_INMEMORY_SINGLETON: _InMemoryStore | None = None
+
+
+def _inmemory() -> _InMemoryStore:
+    """Return the per-process fallback store. MUST be a singleton — otherwise
+    each caller (planner, worker, API handler) gets its own in-memory dict
+    and the worker pool polls an empty queue while the planner thinks jobs
+    are enqueued. That was the "Start is lit but pending stays 0" bug."""
+    global _INMEMORY_SINGLETON
+    if _INMEMORY_SINGLETON is None:
+        _INMEMORY_SINGLETON = _InMemoryStore()
+    return _INMEMORY_SINGLETON
+
+
 def _make_client():
     if not _HAVE_REDIS:
-        return _InMemoryStore()
+        return _inmemory()
     try:
         c = redis.Redis.from_url(settings.redis_url, decode_responses=True,
                                    socket_connect_timeout=1.0)
         c.ping()
         return c
     except Exception:
-        return _InMemoryStore()
+        return _inmemory()
 
 
 class StickyStore:

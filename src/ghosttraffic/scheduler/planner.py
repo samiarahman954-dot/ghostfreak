@@ -81,9 +81,29 @@ def commit_plan(campaign: Campaign, *, target_sessions: int,
                  date: dt.date | None = None,
                  queue: JobQueue | None = None,
                  rng: random.Random | None = None) -> int:
+    import time as _time
+
     q = queue or JobQueue()
     rows = plan_day(campaign, target_sessions=target_sessions,
                      date=date, rng=rng)
+    if not rows:
+        return 0
+
+    # The day-curve planner pins each job to a specific UTC hour of `date`.
+    # For a small test run late in the day, every planned slot is in the
+    # PAST — fine, pop_due picks them up straight away. But for a run early
+    # in the day, every slot is in the future, so chef hits Start, workers
+    # spin, and the queue appears "stuck" at pending=N / inflight=0 for
+    # hours. Rescale: if the earliest planned due is more than 60 s in the
+    # future OR more than 1 h in the past, shift the whole plan so it starts
+    # ~10 s from now and keeps the relative spacing.
+    now = _time.time()
+    earliest = min(r["due_epoch"] for r in rows)
+    if earliest > now + 60 or earliest < now - 3600:
+        shift = (now + 10) - earliest
+        for r in rows:
+            r["due_epoch"] = r["due_epoch"] + shift
+
     job_objs = [
         new_job(campaign.id, r["due_epoch"],
                 country=r["country"], device_type=r["device_type"])
