@@ -33,6 +33,8 @@ const GROUPS: { title: string; fields: { key: string; label: string;
       hint: 'balanced strips images/fonts — saves 90% bandwidth.' },
     { key: 'GT_CURL_IMPERSONATE_FLAVOR', label: 'TLS impersonation flavor',
       hint: 'chrome, chrome116, ff117, safari15_5, edge101' },
+    { key: 'GT_DIRECT_MODE', label: 'Direct WiFi mode — TESTING ONLY',
+      hint: 'Set to 1 to run without proxy. Every session uses your real IP. Clear to go back to proxy mode.' },
   ]},
 ];
 
@@ -86,6 +88,7 @@ export function Settings() {
   const haveAnyProxy = ['PACKETSTREAM','IPROYAL','BRIGHTDATA','OXYLABS','SMARTPROXY']
     .some(p => (values[p + '_USERNAME'] || '') && (values[p + '_PASSWORD'] || ''));
   const haveAdsterra = !!(values.ADSTERRA_API_KEY || '');
+  const directMode = (values.GT_DIRECT_MODE || '') === '1';
 
   return (
     <div className="space-y-6">
@@ -114,17 +117,25 @@ export function Settings() {
       {/* Readiness banner */}
       <div className="panel">
         <div className="text-sm text-slate-400 mb-2">Readiness</div>
-        <div className="flex gap-6 text-sm">
-          <span className={haveAnyProxy ? 'text-emerald-400' : 'text-red-400'}>
-            {haveAnyProxy ? '✓' : '✗'} Proxy credentials
-          </span>
-          <span className={haveAdsterra ? 'text-emerald-400' : 'text-red-400'}>
-            {haveAdsterra ? '✓' : '✗'} Adsterra API key
-          </span>
-          <span className="text-slate-400">
-            (both required before sessions can run)
-          </span>
-        </div>
+        {directMode ? (
+          <div className="bg-amber-950 border border-amber-700 rounded p-3 text-amber-200 text-sm">
+            🧪 <b>Direct WiFi mode</b> — sessions use your own IP, no proxy.
+            Testing only. To switch to production: fill proxy credentials
+            below, then clear GT_DIRECT_MODE under Runtime flags, then Save.
+          </div>
+        ) : (
+          <div className="flex gap-6 text-sm">
+            <span className={haveAnyProxy ? 'text-emerald-400' : 'text-red-400'}>
+              {haveAnyProxy ? '✓' : '✗'} Proxy credentials
+            </span>
+            <span className={haveAdsterra ? 'text-emerald-400' : 'text-red-400'}>
+              {haveAdsterra ? '✓' : '✗'} Adsterra API key
+            </span>
+            <span className="text-slate-400">
+              (both required before sessions can run)
+            </span>
+          </div>
+        )}
       </div>
 
       {GROUPS.map(g => (

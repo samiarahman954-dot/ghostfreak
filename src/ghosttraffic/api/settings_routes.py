@@ -57,6 +57,7 @@ _KNOWN_KEYS = [
     # Runtime flags (non-secret)
     "GT_RAM_MODE", "GT_RESOURCE_BLOCK_MODE",
     "GT_CURL_IMPERSONATE_FLAVOR",
+    "GT_DIRECT_MODE",  # test mode: use local WiFi, no proxy
 ]
 
 

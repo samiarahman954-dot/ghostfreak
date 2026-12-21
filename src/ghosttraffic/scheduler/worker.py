@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import random as _r
 import socket
 import uuid as _uuid
@@ -53,15 +54,25 @@ class Worker:
         self.headless = headless
         self.campaigns = CampaignStore()
         self.controller = BrowserController(headless=headless)
+        # Direct mode = use the local WiFi connection, no proxy. For testing
+        # and understanding the system before buying residential bandwidth.
+        # Opt-in via env flag so production can't drift into it by accident.
+        self.direct_mode = os.environ.get("GT_DIRECT_MODE", "") in {"1", "true", "yes"}
         try:
             self.router = ProxyRouter.default()
         except RuntimeError as e:
-            log.error("No proxy providers available: %s", e)
-            self.router = None
+            if self.direct_mode:
+                log.info("Direct mode on — running without proxy. All traffic "
+                         "goes through the machine's real IP. Testing only.")
+                self.router = None
+            else:
+                log.error("No proxy providers available: %s", e)
+                self.router = None
 
     async def run_one(self, job: Job) -> bool:
-        if not self.router:
-            log.warning("no proxy router; skipping job")
+        if not self.router and not self.direct_mode:
+            log.warning("no proxy router; skipping job "
+                        "(set GT_DIRECT_MODE=1 to test without proxy)")
             return False
 
         camp = self.campaigns.load(job.campaign_id)
@@ -118,20 +129,27 @@ class Worker:
         lease = None
         success = False
         session_row = None
-        try:
-            lease = self.router.acquire(
-                profile_id=str(pid),
-                country=profile.geo_country,
-                city=profile.geo_city,
-                expected_isp=profile.expected_isp,
-            )
-        except ProxyUnavailable as e:
-            log.warning("proxy unavailable: %r", e)
-            with db_session() as s:
-                ProfileVault(s).release(pid, success=False)
-            await self._register_failure(job.campaign_id, camp,
-                                         reason="proxy_unavailable")
-            return False
+        if self.router is not None:
+            try:
+                lease = self.router.acquire(
+                    profile_id=str(pid),
+                    country=profile.geo_country,
+                    city=profile.geo_city,
+                    expected_isp=profile.expected_isp,
+                )
+            except ProxyUnavailable as e:
+                log.warning("proxy unavailable: %r", e)
+                with db_session() as s:
+                    ProfileVault(s).release(pid, success=False)
+                await self._register_failure(job.campaign_id, camp,
+                                             reason="proxy_unavailable")
+                return False
+        else:
+            # Direct mode — no proxy lease, controller will launch with the
+            # machine's own IP. The log makes this obvious every job so it
+            # never goes unnoticed in production.
+            log.info("DIRECT MODE: session[%s %s] using local WiFi IP",
+                     str(pid)[:8], job.campaign_id)
 
         session_uuid = _uuid.uuid4()
         plan = build_plan(camp, profile)

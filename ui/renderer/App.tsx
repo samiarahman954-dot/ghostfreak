@@ -30,7 +30,8 @@ export function App() {
         const proxy = ['PACKETSTREAM','IPROYAL','BRIGHTDATA','OXYLABS','SMARTPROXY']
           .some((p: string) => (v[p + '_USERNAME'] || '') && (v[p + '_PASSWORD'] || ''));
         const ads = !!(v.ADSTERRA_API_KEY || '');
-        if (!proxy || !ads) setWizardOpen(true);
+        const direct = (v.GT_DIRECT_MODE || '') === '1';
+        if (!direct && (!proxy || !ads)) setWizardOpen(true);
       } catch {
         // Backend down — don't force wizard; user will see Settings error toasts.
       } finally {
@@ -51,7 +52,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.10.1</div>
+          <div className="text-xs text-slate-500 mt-6">v0.10.2</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {tab === 'dash' && <Dashboard />}

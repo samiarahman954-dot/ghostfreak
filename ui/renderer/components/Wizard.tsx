@@ -1,17 +1,21 @@
-// First-launch wizard — blocks UI until proxy + Adsterra creds are saved.
-// Dismissible only after settings are written successfully; the next refresh
-// of the readiness probe confirms + unmounts.
+// First-launch wizard — blocks UI until the operator picks a connection
+// mode. Two paths:
+//  (a) "Test with my WiFi" — direct mode, no proxy, no cost, dev/testing only
+//  (b) "Set up residential proxy" — enter proxy + Adsterra, production flow
 
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useToast, runAction } from '../toast';
 
-type Status = { ready: boolean; proxy: boolean; adsterra: boolean };
+type Status = { ready: boolean; proxy: boolean; adsterra: boolean; direct: boolean };
+
+type Mode = 'picker' | 'direct' | 'proxy';
 
 export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
   const { push } = useToast();
   const [checking, setChecking] = useState(true);
-  const [status, setStatus] = useState<Status>({ ready: false, proxy: false, adsterra: false });
+  const [mode, setMode] = useState<Mode>('picker');
+  const [status, setStatus] = useState<Status>({ ready: false, proxy: false, adsterra: false, direct: false });
   const [provider, setProvider] = useState<'packetstream'|'iproyal'|'brightdata'|'oxylabs'|'smartproxy'>('packetstream');
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
@@ -25,8 +29,10 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
       const proxyOk = ['PACKETSTREAM','IPROYAL','BRIGHTDATA','OXYLABS','SMARTPROXY']
         .some(p => (v[p + '_USERNAME'] || '') && (v[p + '_PASSWORD'] || ''));
       const adsOk = !!(v.ADSTERRA_API_KEY || '');
-      setStatus({ ready: proxyOk && adsOk, proxy: proxyOk, adsterra: adsOk });
-      if (proxyOk && adsOk) onDone();
+      const direct = (v.GT_DIRECT_MODE || '') === '1';
+      setStatus({ ready: (proxyOk && adsOk) || direct, proxy: proxyOk,
+                  adsterra: adsOk, direct });
+      if ((proxyOk && adsOk) || direct) onDone();
     } catch (e: any) {
       push('err', 'Backend unreachable — ' + (e?.message || e));
     } finally {
@@ -36,9 +42,22 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
 
   useEffect(() => { probe(); }, []);
 
-  async function finish() {
+  async function finishDirect() {
+    setBusy(true);
+    const payload: Record<string,string> = { GT_DIRECT_MODE: '1' };
+    if (adsKey) payload.ADSTERRA_API_KEY = adsKey;
+    const r = await runAction(push, 'Enable direct test mode',
+                               () => api.saveSettings(payload));
+    setBusy(false);
+    if (r) {
+      push('ok', 'Direct WiFi mode enabled — no proxy needed for testing');
+      setTimeout(onDone, 400);
+    }
+  }
+
+  async function finishProxy() {
     if (!user || !pass || !adsKey) {
-      push('err', 'All three fields are required to continue.');
+      push('err', 'All three fields are required for proxy mode.');
       return;
     }
     setBusy(true);
@@ -46,6 +65,7 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
       [`${provider.toUpperCase()}_USERNAME`]: user,
       [`${provider.toUpperCase()}_PASSWORD`]: pass,
       ADSTERRA_API_KEY: adsKey,
+      GT_DIRECT_MODE: '',  // explicitly off
     };
     const r = await runAction(push, 'Save credentials',
                                () => api.saveSettings(payload));
@@ -60,51 +80,105 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="fixed inset-0 bg-black/80 z-40 flex items-center justify-center p-6">
-      <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-xl w-full p-6 shadow-2xl">
+      <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-2xl w-full p-6 shadow-2xl">
         <h2 className="text-2xl font-bold mb-1">Welcome to GhostTraffic</h2>
         <p className="text-sm text-slate-400 mb-6">
-          Two credentials to paste. We save them locally; they never leave this machine.
+          Pick a connection mode. You can change it later in Settings.
         </p>
 
-        <div className="mb-4">
-          <div className="text-xs text-slate-400 mb-1">1 · Residential proxy provider</div>
-          <select value={provider}
-                  onChange={e => setProvider(e.target.value as any)}
-                  className="input w-full mb-2">
-            <option value="packetstream">PacketStream (recommended)</option>
-            <option value="iproyal">IPRoyal</option>
-            <option value="brightdata">BrightData</option>
-            <option value="oxylabs">Oxylabs</option>
-            <option value="smartproxy">SmartProxy</option>
-          </select>
-          <input className="input w-full mb-2" placeholder="Username"
-                 value={user} onChange={e => setUser(e.target.value)} />
-          <input className="input w-full" type="password" placeholder="Password"
-                 value={pass} onChange={e => setPass(e.target.value)} />
-        </div>
+        {mode === 'picker' && (
+          <div className="grid grid-cols-2 gap-4">
+            <button className="text-left panel hover:border-emerald-500 border border-slate-700 transition"
+                    onClick={() => setMode('direct')}>
+              <div className="text-lg font-semibold text-emerald-400 mb-2">
+                🧪 Test with my WiFi
+              </div>
+              <div className="text-sm text-slate-400 leading-relaxed">
+                No proxy. All traffic goes through your real IP address.
+                Free. Good for understanding how the app works before you
+                commit to a proxy plan. <span className="text-amber-400">Do not use
+                for real campaigns — every session will be from the same IP.</span>
+              </div>
+            </button>
 
-        <div className="mb-6">
-          <div className="text-xs text-slate-400 mb-1">2 · Adsterra API key</div>
-          <input className="input w-full" type="password"
-                 placeholder="Paste Adsterra API token (Profile → API tab)"
-                 value={adsKey} onChange={e => setAdsKey(e.target.value)} />
-        </div>
-
-        <div className="flex items-center justify-between">
-          <div className="text-xs text-slate-500">
-            Current: proxy {status.proxy ? '✓' : '✗'} · Adsterra {status.adsterra ? '✓' : '✗'}
-          </div>
-          <div className="flex gap-2">
-            {(status.proxy || status.adsterra) && (
-              <button className="btn-ghost" onClick={onDone}>
-                Skip for now
-              </button>
-            )}
-            <button className="btn" onClick={finish} disabled={busy}>
-              {busy ? 'Saving…' : 'Save and start'}
+            <button className="text-left panel hover:border-emerald-500 border border-slate-700 transition"
+                    onClick={() => setMode('proxy')}>
+              <div className="text-lg font-semibold text-emerald-400 mb-2">
+                🌐 Set up residential proxy
+              </div>
+              <div className="text-sm text-slate-400 leading-relaxed">
+                PacketStream / IPRoyal / BrightData. Every session gets a real
+                home IP. Required for production campaigns. Needs a paid proxy
+                subscription (~$5 to start).
+              </div>
             </button>
           </div>
-        </div>
+        )}
+
+        {mode === 'direct' && (
+          <div className="space-y-4">
+            <div className="bg-amber-950 border border-amber-700 rounded p-3 text-amber-200 text-sm">
+              ⚠ Test mode: every session goes through your own WiFi IP.
+              Good for seeing how the app clicks and scrolls — not for earning.
+              Switch to proxy mode when you're ready to run real campaigns.
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-400 mb-1">
+                Adsterra API key (optional — for stats sweep)
+              </div>
+              <input className="input w-full" type="password"
+                     placeholder="Paste Adsterra token (or skip for now)"
+                     value={adsKey} onChange={e => setAdsKey(e.target.value)} />
+            </div>
+
+            <div className="flex justify-between">
+              <button className="btn-ghost" onClick={() => setMode('picker')}>
+                ← Back
+              </button>
+              <button className="btn" onClick={finishDirect} disabled={busy}>
+                {busy ? 'Saving…' : 'Start in direct mode'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mode === 'proxy' && (
+          <div className="space-y-4">
+            <div>
+              <div className="text-xs text-slate-400 mb-1">1 · Residential proxy provider</div>
+              <select value={provider}
+                      onChange={e => setProvider(e.target.value as any)}
+                      className="input w-full mb-2">
+                <option value="packetstream">PacketStream (recommended)</option>
+                <option value="iproyal">IPRoyal</option>
+                <option value="brightdata">BrightData</option>
+                <option value="oxylabs">Oxylabs</option>
+                <option value="smartproxy">SmartProxy</option>
+              </select>
+              <input className="input w-full mb-2" placeholder="Username"
+                     value={user} onChange={e => setUser(e.target.value)} />
+              <input className="input w-full" type="password" placeholder="Password"
+                     value={pass} onChange={e => setPass(e.target.value)} />
+            </div>
+
+            <div>
+              <div className="text-xs text-slate-400 mb-1">2 · Adsterra API key</div>
+              <input className="input w-full" type="password"
+                     placeholder="Paste Adsterra API token (Profile → API tab)"
+                     value={adsKey} onChange={e => setAdsKey(e.target.value)} />
+            </div>
+
+            <div className="flex justify-between">
+              <button className="btn-ghost" onClick={() => setMode('picker')}>
+                ← Back
+              </button>
+              <button className="btn" onClick={finishProxy} disabled={busy}>
+                {busy ? 'Saving…' : 'Save and start'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
