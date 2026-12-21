@@ -65,6 +65,9 @@ const GROUPS: { title: string; groupTip?: string;
     { key: 'GT_DIRECT_MODE', label: 'Direct WiFi mode — TESTING ONLY',
       hint: 'Set to 1 to run without proxy. Every session uses your real IP. Clear to go back to proxy mode.',
       tip: 'TEST MODE: skip proxy entirely. Every session uses your home WiFi IP. Adsterra WILL flag the same IP after ~10 sessions. Use only to understand the app — never for real earning.' },
+    { key: 'GT_HEADLESS', label: 'Headless mode (1 = hidden, 0 = show browser)',
+      hint: 'Set to 0 to see every Chromium window pop up as the bot works. 1 = hidden.',
+      tip: '1 (default) = Chromium runs invisibly, RAM-friendly. 0 = every session opens a visible window so you can watch the bot scroll/click. Use 0 for demos and debugging only.' },
   ]},
 ];
 

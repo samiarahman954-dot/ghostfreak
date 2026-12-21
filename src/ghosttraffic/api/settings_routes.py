@@ -58,6 +58,7 @@ _KNOWN_KEYS = [
     "GT_RAM_MODE", "GT_RESOURCE_BLOCK_MODE",
     "GT_CURL_IMPERSONATE_FLAVOR",
     "GT_DIRECT_MODE",  # test mode: use local WiFi, no proxy
+    "GT_HEADLESS",     # 0 = show Chromium windows; 1 = run hidden
 ]
 
 

@@ -48,12 +48,25 @@ def _over_budget(camp: Campaign, state: CampaignState) -> str | None:
     return None
 
 
+def _headless_default(fallback: bool) -> bool:
+    """Read GT_HEADLESS env flag. 0/false/no → headed (browser visible).
+    Anything else (including unset) → the passed fallback, which the
+    scheduler-start route defaults to True. Chef can flip it in Settings →
+    Runtime flags → GT_HEADLESS to actually see browser windows pop up."""
+    raw = os.environ.get("GT_HEADLESS", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    return fallback
+
+
 class Worker:
     def __init__(self, worker_id: str | None = None, headless: bool = True) -> None:
         self.id = worker_id or f"{socket.gethostname()}-{_uuid.uuid4().hex[:6]}"
-        self.headless = headless
+        self.headless = _headless_default(headless)
         self.campaigns = CampaignStore()
-        self.controller = BrowserController(headless=headless)
+        self.controller = BrowserController(headless=self.headless)
         # Direct mode = use the local WiFi connection, no proxy. For testing
         # and understanding the system before buying residential bandwidth.
         # Opt-in via env flag so production can't drift into it by accident.

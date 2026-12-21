@@ -29,6 +29,38 @@ from ghosttraffic.scheduler.planner import commit_plan
 from ghosttraffic.scheduler.queue import JobQueue
 from ghosttraffic.security.auth import require_token
 
+import functools
+import logging
+
+_log = logging.getLogger(__name__)
+
+
+def _safe(fn):
+    """Turn any uncaught exception in a route into a 422 with a readable
+    message, so the UI toast surfaces the reason instead of an opaque 500.
+    HTTPException raised deliberately by the handler is re-raised as-is."""
+    @functools.wraps(fn)
+    def sync_wrapper(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except HTTPException:
+            raise
+        except Exception as e:
+            _log.exception("route %s failed", fn.__name__)
+            raise HTTPException(422, f"{fn.__name__}: {type(e).__name__}: {e}")
+
+    @functools.wraps(fn)
+    async def async_wrapper(*a, **kw):
+        try:
+            return await fn(*a, **kw)
+        except HTTPException:
+            raise
+        except Exception as e:
+            _log.exception("route %s failed", fn.__name__)
+            raise HTTPException(422, f"{fn.__name__}: {type(e).__name__}: {e}")
+
+    return async_wrapper if asyncio.iscoroutinefunction(fn) else sync_wrapper
+
 
 # Dev convenience: when $GT_DISABLE_AUTH is set, auth is bypassed. For
 # production it stays enforced on every mutating endpoint.
@@ -45,7 +77,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.10.6"}
+    return {"ok": True, "version": "0.10.7"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -53,6 +85,7 @@ class ProfileGenRequest(BaseModel):
 
 
 @router.post("/profiles/generate")
+@_safe
 def profiles_generate(req: ProfileGenRequest) -> dict:
     gen = ProfileGenerator()
     bps = gen.generate_many(req.count)
@@ -62,6 +95,7 @@ def profiles_generate(req: ProfileGenRequest) -> dict:
 
 
 @router.get("/profiles")
+@_safe
 def profiles_list(limit: int = 50) -> dict:
     with db_session() as s:
         rows = s.execute(
@@ -79,6 +113,7 @@ def profiles_list(limit: int = 50) -> dict:
 
 
 @router.post("/profiles/housekeep")
+@_safe
 def profiles_housekeep() -> dict:
     with db_session() as s:
         v = ProfileVault(s)
@@ -114,6 +149,7 @@ class CampaignIn(BaseModel):
 
 
 @router.post("/campaigns")
+@_safe
 def campaign_create(c: CampaignIn) -> dict:
     host = urlparse(c.target_url).hostname or ""
     camp = Campaign(**c.model_dump(), target_hostname=host)
@@ -122,11 +158,13 @@ def campaign_create(c: CampaignIn) -> dict:
 
 
 @router.get("/campaigns")
+@_safe
 def campaigns_list() -> dict:
     return {"items": [c.model_dump() for c in CampaignStore().list()]}
 
 
 @router.delete("/campaigns/{cid}")
+@_safe
 def campaign_delete(cid: str) -> dict:
     return {"deleted": CampaignStore().delete(cid)}
 
@@ -153,6 +191,7 @@ def scheduler_plan_day(req: PlanDayRequest) -> dict:
 
 
 @router.post("/scheduler/start")
+@_safe
 async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
     global _pool_task
     if _pool_task and not _pool_task.done():
@@ -164,6 +203,7 @@ async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
 
 
 @router.post("/scheduler/stop")
+@_safe
 async def scheduler_stop() -> dict:
     global _pool_task
     if not _pool_task:
@@ -178,14 +218,20 @@ async def scheduler_stop() -> dict:
 
 
 @router.get("/scheduler/status")
+@_safe
 def scheduler_status() -> dict:
+    try:
+        qs = JobQueue().stats()
+    except Exception:
+        qs = {"pending": 0, "inflight": 0, "ok": 0, "err": 0}
     return {
         "running": bool(_pool_task and not _pool_task.done()),
-        "queue": JobQueue().stats(),
+        "queue": qs,
     }
 
 
 @router.get("/stats/today")
+@_safe
 def stats_today() -> dict:
     from datetime import datetime, timedelta, timezone
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
@@ -210,6 +256,7 @@ def stats_today() -> dict:
 
 
 @router.get("/stats/cohorts")
+@_safe
 def stats_cohorts() -> dict:
     """Session outcomes grouped by (entry_method, country, chronotype)."""
     with db_session() as s:
@@ -239,6 +286,7 @@ def stats_cohorts() -> dict:
 
 
 @router.get("/traces")
+@_safe
 def traces_list(limit: int = 50, campaign_id: str | None = None) -> dict:
     with db_session() as s:
         q = select(ProfileSession).order_by(ProfileSession.started_at.desc())
@@ -264,6 +312,7 @@ def traces_list(limit: int = 50, campaign_id: str | None = None) -> dict:
 
 
 @router.get("/traces/{session_id}/artifacts")
+@_safe
 def trace_artifacts(session_id: str) -> dict:
     from ghosttraffic.obs.traces import trace_root
     root = trace_root() / session_id
@@ -274,6 +323,7 @@ def trace_artifacts(session_id: str) -> dict:
 
 
 @router.post("/guard/sweep")
+@_safe
 async def guard_sweep() -> dict:
     camps = [c.id for c in CampaignStore().list()]
     with db_session() as s:
@@ -285,6 +335,7 @@ async def guard_sweep() -> dict:
 
 
 @router.get("/guard/status")
+@_safe
 def guard_status() -> dict:
     with db_session() as s:
         rows = s.execute(select(CampaignState)).scalars().all()
@@ -304,6 +355,7 @@ def guard_status() -> dict:
 
 
 @router.post("/guard/resume/{cid}")
+@_safe
 def guard_resume(cid: str) -> dict:
     """Manual un-pause / clear cooldown."""
     from ghosttraffic.metrics.store import MetricsStore
@@ -319,11 +371,13 @@ def guard_resume(cid: str) -> dict:
 
 
 @router.get("/proxy/circuits")
+@_safe
 def proxy_circuits() -> dict:
     return breaker.status()
 
 
 @router.get("/alerts")
+@_safe
 def alerts_list(limit: int = 50) -> dict:
     with db_session() as s:
         rows = s.execute(
@@ -338,5 +392,6 @@ def alerts_list(limit: int = 50) -> dict:
 
 
 @router.get("/logs")
+@_safe
 def logs_snapshot(limit: int = 500) -> dict:
     return {"items": log_bus.snapshot(limit=limit)}

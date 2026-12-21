@@ -6,6 +6,7 @@ const TIP = {
   start: 'Start the scheduler. Workers pick pending jobs from the queue and run real browser sessions. Set concurrency on the right first (3-5 on 8GB RAM, up to 10 on 16GB).',
   stop: 'Stop the scheduler. In-flight sessions finish cleanly; pending jobs stay queued for the next Start.',
   concurrency: 'How many browser sessions run in parallel. 8GB RAM = 3-5. 16GB = up to 10. Higher = faster traffic but more RAM pressure; too high = Chromium crashes.',
+  headless: 'Show Chromium windows while sessions run. CHECK = hidden (RAM-friendly, production). UNCHECK = every session opens a visible browser (demo / debugging).',
   sessions: 'Sessions finished in the last 24 hours across every campaign.',
   impressions: 'Ad impressions counted (each session lands on 1-3 ad slots).',
   smartlink_clicks: 'Number of smartlink clicks counted. Zero when every campaign is view-only mode.',
@@ -22,6 +23,7 @@ export function Dashboard() {
     smartlink_clicks: 0, revenue_estimate: 0 });
   const [sched, setSched] = useState<any>({ running: false, queue: {} });
   const [concurrency, setConcurrency] = useState(3);
+  const [headless, setHeadless] = useState(true);
 
   async function refresh() {
     const s = await runAction(push, 'Load stats',
@@ -34,9 +36,21 @@ export function Dashboard() {
 
   useEffect(() => {
     refresh();
+    (async () => {
+      try {
+        const sm = await api.getSettings();
+        setHeadless((sm.values?.GT_HEADLESS || '1') !== '0');
+      } catch {}
+    })();
     const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
   }, []);
+
+  async function toggleHeadless(next: boolean) {
+    setHeadless(next);
+    await runAction(push, next ? 'Hide browser windows' : 'Show browser windows',
+      () => api.saveSettings({ GT_HEADLESS: next ? '1' : '0' }));
+  }
 
   return (
     <div className="space-y-6">
@@ -50,7 +64,7 @@ export function Dashboard() {
             <button className="btn" title={TIP.start}
               onClick={async () => {
                 const r = await runAction(push, `Start scheduler (concurrency=${concurrency})`,
-                                           () => api.schedStart(concurrency));
+                                           () => api.schedStart(concurrency, headless));
                 if (r) refresh();
               }}>
               Start
@@ -65,6 +79,12 @@ export function Dashboard() {
               Stop
             </button>
           )}
+          <label className="flex items-center gap-1 text-xs text-slate-400"
+            title={TIP.headless}>
+            <input type="checkbox" checked={headless}
+              onChange={e => toggleHeadless(e.target.checked)} />
+            headless
+          </label>
           <label className="flex items-center gap-1" title={TIP.concurrency}>
             <span className="text-xs text-slate-400">concurrency</span>
             <input type="number" min={1} max={20}

@@ -64,8 +64,8 @@ export const api = {
   planDay: (campaign_id: string, sessions: number) =>
     j<any>('/scheduler/plan-day', { method: 'POST',
             body: JSON.stringify({ campaign_id, sessions }) }),
-  schedStart: (concurrency: number) =>
-    j<any>(`/scheduler/start?concurrency=${concurrency}&headless=true`,
+  schedStart: (concurrency: number, headless: boolean = true) =>
+    j<any>(`/scheduler/start?concurrency=${concurrency}&headless=${headless}`,
             { method: 'POST' }),
   schedStop: () => j<any>('/scheduler/stop', { method: 'POST' }),
   schedStatus: () => j<any>('/scheduler/status'),
