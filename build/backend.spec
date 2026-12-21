@@ -27,8 +27,11 @@ hiddenimports = []
 
 # Playwright: ships python glue + a driver subprocess. Pull everything so the
 # bundled exe can import it and so Playwright's own registry files (browsers
-# are downloaded separately) are included.
-for pkg in ("playwright", "greenlet"):
+# are downloaded separately) are included. tzdata ships the IANA timezone
+# database that Python's zoneinfo needs on Windows — without it,
+# ZoneInfo("America/New_York") raises ZoneInfoNotFoundError, which 500s the
+# scheduler's day planner.
+for pkg in ("playwright", "greenlet", "tzdata"):
     try:
         d, b, h = collect_all(pkg)
         datas += d

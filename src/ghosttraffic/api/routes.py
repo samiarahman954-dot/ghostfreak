@@ -45,7 +45,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.10.3"}
+    return {"ok": True, "version": "0.10.5"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -141,7 +141,14 @@ def scheduler_plan_day(req: PlanDayRequest) -> dict:
     camp = CampaignStore().load(req.campaign_id)
     if not camp:
         raise HTTPException(404, "campaign not found")
-    n = commit_plan(camp, target_sessions=req.sessions)
+    try:
+        n = commit_plan(camp, target_sessions=req.sessions)
+    except Exception as e:
+        # Convert any planner / queue error into a clean 422 so the UI toast
+        # shows a readable reason instead of "500 Internal Server Error".
+        import logging
+        logging.getLogger(__name__).exception("plan_day failed for %s", req.campaign_id)
+        raise HTTPException(422, f"plan_day failed: {type(e).__name__}: {e}")
     return {"enqueued": n}
 
 

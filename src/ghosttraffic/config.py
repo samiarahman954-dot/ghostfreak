@@ -54,8 +54,25 @@ class BehaviorCfg(BaseModel):
     typing_wpm_range: tuple[int, int] = (28, 65)
 
 
+def _default_database_url() -> str:
+    """Pick a writable sqlite path. The frozen build's CWD is Program Files
+    (read-only), so a relative sqlite:///./ghosttraffic.db fails with
+    'unable to open database file'. Prefer GT_HOME → user home."""
+    for candidate in (os.environ.get("GT_HOME"),
+                      os.environ.get("GT_DATA_HOME"),
+                      str(Path.home() / ".ghosttraffic")):
+        if candidate:
+            root = Path(candidate)
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                return f"sqlite:///{(root / 'ghosttraffic.db').as_posix()}"
+            except Exception:
+                continue
+    return "sqlite:///./ghosttraffic.db"
+
+
 class Settings(BaseModel):
-    database_url: str = "sqlite:///./ghosttraffic.db"
+    database_url: str = Field(default_factory=_default_database_url)
     redis_url: str = "redis://localhost:6379/0"
     env: str = "prod"
     log_level: str = "INFO"
@@ -110,7 +127,7 @@ def load_settings() -> Settings:
 
     return Settings(
         database_url=os.environ.get("DATABASE_URL",
-                                    "sqlite:///./ghosttraffic.db"),
+                                    _default_database_url()),
         redis_url=os.environ.get("REDIS_URL",
                                  "redis://localhost:6379/0"),
         env=os.environ.get("GT_ENV", "prod"),
