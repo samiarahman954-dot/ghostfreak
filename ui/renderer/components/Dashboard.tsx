@@ -2,6 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useToast, runAction } from '../toast';
 
+const TIP = {
+  start: 'Start the scheduler. Workers pick pending jobs from the queue and run real browser sessions. Set concurrency on the right first (3-5 on 8GB RAM, up to 10 on 16GB).',
+  stop: 'Stop the scheduler. In-flight sessions finish cleanly; pending jobs stay queued for the next Start.',
+  concurrency: 'How many browser sessions run in parallel. 8GB RAM = 3-5. 16GB = up to 10. Higher = faster traffic but more RAM pressure; too high = Chromium crashes.',
+  sessions: 'Sessions finished in the last 24 hours across every campaign.',
+  impressions: 'Ad impressions counted (each session lands on 1-3 ad slots).',
+  smartlink_clicks: 'Number of smartlink clicks counted. Zero when every campaign is view-only mode.',
+  revenue: 'Rough Adsterra earnings estimate. Live postback data from Adsterra replaces this once the postback URL is pasted into the offer.',
+  queue_pending: 'Jobs enqueued (via Plan day) and waiting to be processed.',
+  queue_inflight: 'Jobs currently being processed by a worker.',
+  queue_ok: 'Jobs that completed cleanly.',
+  queue_err: 'Jobs that failed. Check Logs tab for the reason.',
+};
+
 export function Dashboard() {
   const { push } = useToast();
   const [stats, setStats] = useState<any>({ sessions: 0, impressions: 0,
@@ -10,8 +24,6 @@ export function Dashboard() {
   const [concurrency, setConcurrency] = useState(3);
 
   async function refresh() {
-    // Background polling — silent on success, but a real failure still surfaces
-    // so a frozen Dashboard is never silent.
     const s = await runAction(push, 'Load stats',
                                () => api.statsToday(), { silent: true });
     const q = await runAction(push, 'Load scheduler status',
@@ -29,10 +41,13 @@ export function Dashboard() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Dashboard</h1>
-        <div className="flex gap-2">
+        <h1 className="text-2xl font-bold">
+          Dashboard
+          <span className="text-xs text-slate-500 ml-3">hover any control for help</span>
+        </h1>
+        <div className="flex gap-2 items-center">
           {!sched.running ? (
-            <button className="btn"
+            <button className="btn" title={TIP.start}
               onClick={async () => {
                 const r = await runAction(push, `Start scheduler (concurrency=${concurrency})`,
                                            () => api.schedStart(concurrency));
@@ -41,7 +56,7 @@ export function Dashboard() {
               Start
             </button>
           ) : (
-            <button className="btn-ghost"
+            <button className="btn-ghost" title={TIP.stop}
               onClick={async () => {
                 const r = await runAction(push, 'Stop scheduler',
                                            () => api.schedStop());
@@ -50,36 +65,41 @@ export function Dashboard() {
               Stop
             </button>
           )}
-          <input type="number" min={1} max={20}
-            value={concurrency}
-            onChange={e => setConcurrency(+e.target.value)}
-            className="input w-24" />
+          <label className="flex items-center gap-1" title={TIP.concurrency}>
+            <span className="text-xs text-slate-400">concurrency</span>
+            <input type="number" min={1} max={20}
+              value={concurrency}
+              onChange={e => setConcurrency(+e.target.value)}
+              className="input w-20" />
+          </label>
         </div>
       </div>
 
       <div className="grid grid-cols-4 gap-4">
-        <KPI label="Sessions (24h)" value={stats.sessions} />
-        <KPI label="Impressions" value={stats.impressions} />
-        <KPI label="Smartlink clicks" value={stats.smartlink_clicks} />
-        <KPI label="Revenue est." value={'$' + (stats.revenue_estimate || 0).toFixed(2)} />
+        <KPI label="Sessions (24h)" value={stats.sessions} tip={TIP.sessions} />
+        <KPI label="Impressions" value={stats.impressions} tip={TIP.impressions} />
+        <KPI label="Smartlink clicks" value={stats.smartlink_clicks} tip={TIP.smartlink_clicks} />
+        <KPI label="Revenue est."
+          value={'$' + (stats.revenue_estimate || 0).toFixed(2)}
+          tip={TIP.revenue} />
       </div>
 
       <div className="panel">
         <div className="text-sm text-slate-400 mb-2">Queue</div>
         <div className="flex gap-6">
-          <div>pending: <b>{sched.queue?.pending ?? 0}</b></div>
-          <div>inflight: <b>{sched.queue?.inflight ?? 0}</b></div>
-          <div>ok: <b className="text-accent">{sched.queue?.ok ?? 0}</b></div>
-          <div>err: <b className="text-danger">{sched.queue?.err ?? 0}</b></div>
+          <div title={TIP.queue_pending}>pending: <b>{sched.queue?.pending ?? 0}</b></div>
+          <div title={TIP.queue_inflight}>inflight: <b>{sched.queue?.inflight ?? 0}</b></div>
+          <div title={TIP.queue_ok}>ok: <b className="text-accent">{sched.queue?.ok ?? 0}</b></div>
+          <div title={TIP.queue_err}>err: <b className="text-danger">{sched.queue?.err ?? 0}</b></div>
         </div>
       </div>
     </div>
   );
 }
 
-function KPI({ label, value }: { label: string; value: any }) {
+function KPI({ label, value, tip }: { label: string; value: any; tip?: string }) {
   return (
-    <div className="panel">
+    <div className="panel" title={tip}>
       <div className="text-slate-400 text-sm">{label}</div>
       <div className="text-3xl font-bold mt-1">{value}</div>
     </div>

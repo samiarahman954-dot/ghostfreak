@@ -16,12 +16,22 @@ const LABEL: Record<Tab, string> = {
   traces: 'Traces', logs: 'Logs', set: 'Settings & Guard',
 };
 
+const TAB_TIP: Record<Tab, string> = {
+  dash: 'Live KPIs, Start/Stop scheduler, queue state. The main control panel while traffic is running.',
+  camp: 'Create and manage campaigns — target URL, keywords, placement IDs, dwell, caps, view-only mode, postback URL.',
+  prof: 'Fake-user vault. Generate new profiles (browser fingerprints), see counts in nursery/active/retired, run daily housekeep.',
+  traces: 'Per-session timeline: what the bot did step by step. Also cohort analytics (which entry/geo combos perform best).',
+  logs: 'Real-time log stream from the backend. Filter, pause, clear.',
+  set: 'Proxy credentials, Adsterra API key, alert webhooks, runtime flags. Also shows guard status, proxy circuit breakers, alerts.',
+};
+
 export function App() {
   const [tab, setTab] = useState<Tab>('dash');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardChecked, setWizardChecked] = useState(false);
 
   // One-shot readiness probe on mount — show wizard if not ready.
+  // Ready means: EITHER (proxy creds + Adsterra key) OR direct WiFi mode.
   useEffect(() => {
     (async () => {
       try {
@@ -48,11 +58,12 @@ export function App() {
           {(Object.keys(LABEL) as Tab[]).map(t => (
             <div key={t}
                  onClick={() => setTab(t)}
+                 title={TAB_TIP[t]}
                  className={'tab ' + (tab === t ? 'tab-active' : '')}>
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.10.3</div>
+          <div className="text-xs text-slate-500 mt-6">v0.10.4</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {tab === 'dash' && <Dashboard />}

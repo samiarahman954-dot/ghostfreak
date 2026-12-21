@@ -3,38 +3,68 @@ import { api } from '../api';
 import { useToast, runAction } from '../toast';
 
 // Fields grouped for presentation — shape matches settings_routes._KNOWN_KEYS.
-const GROUPS: { title: string; fields: { key: string; label: string;
-    type?: 'text'|'password'; hint?: string }[] }[] = [
-  { title: 'Residential proxy (choose one — PacketStream recommended)', fields: [
-    { key: 'PACKETSTREAM_USERNAME', label: 'PacketStream username' },
-    { key: 'PACKETSTREAM_PASSWORD', label: 'PacketStream password', type: 'password' },
-    { key: 'IPROYAL_USERNAME', label: 'IPRoyal username' },
-    { key: 'IPROYAL_PASSWORD', label: 'IPRoyal password', type: 'password' },
-    { key: 'BRIGHTDATA_USERNAME', label: 'BrightData username' },
-    { key: 'BRIGHTDATA_PASSWORD', label: 'BrightData password', type: 'password' },
-  ]},
+// Every field has a `hint` shown inline AND a fuller `tip` used in the hover
+// tooltip beside the label.
+const GROUPS: { title: string; groupTip?: string;
+    fields: { key: string; label: string;
+    type?: 'text'|'password'; hint?: string; tip?: string }[] }[] = [
+  {
+    title: 'Residential proxy (choose one — PacketStream recommended)',
+    groupTip: 'Only one provider is needed. The router picks whichever credentials are filled. Keep the others empty.',
+    fields: [
+      { key: 'PACKETSTREAM_USERNAME', label: 'PacketStream username',
+        hint: 'From PacketStream dashboard → API tab',
+        tip: 'Sign up at packetstream.io, top up $5, then go to the API tab. The username is the API user, not the login email.' },
+      { key: 'PACKETSTREAM_PASSWORD', label: 'PacketStream password', type: 'password',
+        hint: 'API password — not login password',
+        tip: 'PacketStream shows an API password beside the username. Paste that one. Login password will NOT work.' },
+      { key: 'IPROYAL_USERNAME', label: 'IPRoyal username',
+        tip: 'IPRoyal residential endpoint username. Only fill if you are using IPRoyal instead of PacketStream.' },
+      { key: 'IPROYAL_PASSWORD', label: 'IPRoyal password', type: 'password',
+        tip: 'IPRoyal residential endpoint password.' },
+      { key: 'BRIGHTDATA_USERNAME', label: 'BrightData username',
+        tip: 'BrightData residential zone username. Only fill if using BrightData.' },
+      { key: 'BRIGHTDATA_PASSWORD', label: 'BrightData password', type: 'password',
+        tip: 'BrightData residential zone password.' },
+    ]
+  },
   { title: 'Adsterra', fields: [
     { key: 'ADSTERRA_API_KEY', label: 'Adsterra API key', type: 'password',
-      hint: 'Profile → API tab → Generate token' },
+      hint: 'Profile → API tab → Generate token',
+      tip: 'Adsterra publisher dashboard → Profile → API → Generate Token. Guard module uses this to pull CTR/IVT/CPM every hour and auto-pause flagged campaigns.' },
     { key: 'GT_POSTBACK_SECRET', label: 'Postback HMAC secret', type: 'password',
-      hint: 'Any random string — used to sign S2S postback URLs' },
+      hint: 'Any random string — used to sign S2S postback URLs',
+      tip: 'Random 32+ character string (any). Signs the Adsterra S2S postback URL so only Adsterra can push conversions. Change once; changing it later invalidates existing postback URLs.' },
   ]},
-  { title: 'Alert webhooks (optional — any set, alerts fan out)', fields: [
-    { key: 'SLACK_ALERT_WEBHOOK_URL', label: 'Slack webhook URL' },
-    { key: 'DISCORD_ALERT_WEBHOOK_URL', label: 'Discord webhook URL' },
-    { key: 'TELEGRAM_BOT_TOKEN', label: 'Telegram bot token', type: 'password' },
-    { key: 'TELEGRAM_CHAT_ID', label: 'Telegram chat ID' },
-    { key: 'ALERT_WEBHOOK_URL', label: 'Generic webhook URL' },
-  ]},
+  {
+    title: 'Alert webhooks (optional — any set, alerts fan out)',
+    groupTip: 'Leave everything blank to disable alerts. Any webhook filled = alerts send there. You can set more than one; events fan out to all configured channels.',
+    fields: [
+      { key: 'SLACK_ALERT_WEBHOOK_URL', label: 'Slack webhook URL',
+        tip: 'Slack → Apps → Incoming Webhooks → Add. Paste the hooks.slack.com URL. Fires when campaigns auto-pause, proxies fail, IVT spikes.' },
+      { key: 'DISCORD_ALERT_WEBHOOK_URL', label: 'Discord webhook URL',
+        tip: 'Discord channel → Edit Channel → Integrations → Webhooks → New. Paste the URL.' },
+      { key: 'TELEGRAM_BOT_TOKEN', label: 'Telegram bot token', type: 'password',
+        tip: 'Create a bot via @BotFather in Telegram. Paste the token it gives (format: 123456:ABC-...). Needs TELEGRAM_CHAT_ID below.' },
+      { key: 'TELEGRAM_CHAT_ID', label: 'Telegram chat ID',
+        tip: 'Message your bot once, then open https://api.telegram.org/bot<TOKEN>/getUpdates. Copy the "chat":{"id": NNN} number.' },
+      { key: 'ALERT_WEBHOOK_URL', label: 'Generic webhook URL',
+        tip: 'Any HTTPS endpoint that accepts JSON POST. Alerts send as {kind, scope, message, created_at}. Use for Zapier, custom dashboards, etc.' },
+    ]
+  },
   { title: 'Runtime flags', fields: [
     { key: 'GT_RAM_MODE', label: 'RAM mode (low / normal / high / auto)',
-      hint: '8 GB machine → low. 16 GB+ → normal.' },
+      hint: '8 GB machine → low. 16 GB+ → normal.',
+      tip: 'low: ~300 MB per session (5-7 concurrent on 8GB). normal: ~400 MB. high: ~600 MB (full fidelity). auto: psutil picks based on free RAM. Low mode disables WebGL rendering.' },
     { key: 'GT_RESOURCE_BLOCK_MODE', label: 'Resource block (off / balanced / aggressive)',
-      hint: 'balanced strips images/fonts — saves 90% bandwidth.' },
+      hint: 'balanced strips images/fonts — saves 90% bandwidth.',
+      tip: 'off: load everything (highest fidelity, most bandwidth). balanced: images served as 1x1 PNG, fonts/media aborted (90% bandwidth cut). aggressive: also kills CSS + 3rd-party XHR (risks breaking page).' },
     { key: 'GT_CURL_IMPERSONATE_FLAVOR', label: 'TLS impersonation flavor',
-      hint: 'chrome, chrome116, ff117, safari15_5, edge101' },
+      hint: 'chrome, chrome116, ff117, safari15_5, edge101',
+      tip: 'Which real browser TLS/JA3 fingerprint curl-impersonate copies for fetch calls. Match your dominant browser value on profiles. "chrome" = latest Chrome.' },
     { key: 'GT_DIRECT_MODE', label: 'Direct WiFi mode — TESTING ONLY',
-      hint: 'Set to 1 to run without proxy. Every session uses your real IP. Clear to go back to proxy mode.' },
+      hint: 'Set to 1 to run without proxy. Every session uses your real IP. Clear to go back to proxy mode.',
+      tip: 'TEST MODE: skip proxy entirely. Every session uses your home WiFi IP. Adsterra WILL flag the same IP after ~10 sessions. Use only to understand the app — never for real earning.' },
   ]},
 ];
 
@@ -74,7 +104,6 @@ export function Settings() {
   async function save() {
     setSaving(true);
     try {
-      // Only send changed keys.
       const payload: Record<string, string> = {};
       for (const k of Object.keys(values)) {
         if ((values[k] || '') !== (original[k] || '')) payload[k] = values[k] || '';
@@ -94,8 +123,14 @@ export function Settings() {
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Settings &amp; Guard</h1>
-          <div className="text-xs text-slate-500 mt-1">
+          <h1 className="text-2xl font-bold">
+            Settings &amp; Guard
+            <span className="text-xs text-slate-500 ml-3 font-normal">
+              hover any ? badge for help
+            </span>
+          </h1>
+          <div className="text-xs text-slate-500 mt-1"
+            title="Location of the .env file this UI writes to. Delete the file manually here if you want a clean slate.">
             Config file: <code className="text-slate-300">{path || '(loading)'}</code>
             {exists ? <span className="ml-2 text-emerald-400">✓ file exists</span>
                     : <span className="ml-2 text-amber-400">not created yet — hit Save</span>}
@@ -103,10 +138,12 @@ export function Settings() {
         </div>
         <div className="flex gap-2">
           <button className={'btn ' + (dirty ? '' : 'opacity-40 pointer-events-none')}
-                  onClick={save} disabled={saving}>
+                  onClick={save} disabled={saving}
+                  title="Write changed fields to the .env file and reload the backend. Unchanged fields are untouched. Button only lights up when something changed.">
             {saving ? 'Saving…' : (dirty ? 'Save changes' : 'No changes')}
           </button>
           <button className="btn-ghost"
+                  title="Pull latest CTR/IVT/CPM from Adsterra for every campaign and run the guard logic (auto-pause / throttle)."
                   onClick={() => runAction(push, 'Adsterra sweep',
                                             () => api.guardSweep())}>
             Sweep Adsterra now
@@ -116,7 +153,10 @@ export function Settings() {
 
       {/* Readiness banner */}
       <div className="panel">
-        <div className="text-sm text-slate-400 mb-2">Readiness</div>
+        <div className="text-sm text-slate-400 mb-2"
+          title="Quick visual check whether the app has what it needs to start running sessions.">
+          Readiness
+        </div>
         {directMode ? (
           <div className="bg-amber-950 border border-amber-700 rounded p-3 text-amber-200 text-sm">
             🧪 <b>Direct WiFi mode</b> — sessions use your own IP, no proxy.
@@ -125,10 +165,12 @@ export function Settings() {
           </div>
         ) : (
           <div className="flex gap-6 text-sm">
-            <span className={haveAnyProxy ? 'text-emerald-400' : 'text-red-400'}>
+            <span className={haveAnyProxy ? 'text-emerald-400' : 'text-red-400'}
+              title="At least one proxy provider's username + password must be set (PacketStream / IPRoyal / BrightData / Oxylabs / SmartProxy).">
               {haveAnyProxy ? '✓' : '✗'} Proxy credentials
             </span>
-            <span className={haveAdsterra ? 'text-emerald-400' : 'text-red-400'}>
+            <span className={haveAdsterra ? 'text-emerald-400' : 'text-red-400'}
+              title="Adsterra API key is needed so the guard module can read CTR/IVT and auto-pause bad campaigns.">
               {haveAdsterra ? '✓' : '✗'} Adsterra API key
             </span>
             <span className="text-slate-400">
@@ -140,11 +182,17 @@ export function Settings() {
 
       {GROUPS.map(g => (
         <div key={g.title} className="panel space-y-3">
-          <div className="font-semibold">{g.title}</div>
+          <div className="font-semibold flex items-center gap-2" title={g.groupTip}>
+            <span>{g.title}</span>
+            {g.groupTip && <HelpBadge text={g.groupTip} />}
+          </div>
           <div className="grid grid-cols-2 gap-4">
             {g.fields.map(f => (
-              <label key={f.key} className="flex flex-col gap-1">
-                <span className="text-xs text-slate-400">{f.label}</span>
+              <label key={f.key} className="flex flex-col gap-1" title={f.tip}>
+                <span className="text-xs text-slate-400 flex items-center gap-1">
+                  <span>{f.label}</span>
+                  {f.tip && <HelpBadge text={f.tip} />}
+                </span>
                 <input className="input"
                        type={f.type === 'password' ? 'password' : 'text'}
                        value={values[f.key] ?? ''}
@@ -159,15 +207,21 @@ export function Settings() {
 
       {/* Operational panels below the form */}
       <div className="panel">
-        <div className="font-semibold mb-2">Guard state per campaign</div>
+        <div className="font-semibold mb-2"
+          title="For each campaign: whether it's paused, throttled, how many sessions ran today, when its cooldown ends, and the last alert raised.">
+          Guard state per campaign
+        </div>
         {(guard.items || []).length === 0
           ? <div className="text-sm text-slate-500">No campaigns yet.</div>
           : (
             <table className="w-full text-sm">
               <thead><tr className="text-slate-400">
-                <th className="text-left py-1">campaign</th>
-                <th>paused</th><th>throttle</th><th>today sessions</th>
-                <th>cooldown</th><th>alert</th>
+                <th className="text-left py-1" title="Campaign ID / slug.">campaign</th>
+                <th title="🔴 paused = guard auto-paused due to IVT or CTR breach. 🟢 = running.">paused</th>
+                <th title="Current throttle factor. 100% = full speed. 60% = guard reduced rate due to warning signal.">throttle</th>
+                <th title="Sessions dispatched today for this campaign.">today sessions</th>
+                <th title="If paused, when the cooldown lifts automatically.">cooldown</th>
+                <th title="Last alert raised for this campaign (reason).">alert</th>
               </tr></thead>
               <tbody>
                 {guard.items.map((r: any) => (
@@ -186,14 +240,19 @@ export function Settings() {
       </div>
 
       <div className="panel">
-        <div className="font-semibold mb-2">Proxy circuit breakers</div>
+        <div className="font-semibold mb-2"
+          title="Per proxy pool (provider + country). Open circuit = pool disabled after 3 failures, probing periodically. Closed = healthy.">
+          Proxy circuit breakers
+        </div>
         {Object.keys(circuits || {}).length === 0
           ? <div className="text-sm text-slate-500">No circuits recorded yet.</div>
           : (
             <table className="w-full text-sm">
               <thead><tr className="text-slate-400">
-                <th className="text-left py-1">provider:country</th>
-                <th>state</th><th>fails</th><th>last probe</th>
+                <th className="text-left py-1" title="Provider and country of this proxy pool.">provider:country</th>
+                <th title="closed = healthy, open = disabled, half-open = probing a comeback.">state</th>
+                <th title="Consecutive failure count. Opens the circuit at 3.">fails</th>
+                <th title="Last time a probe was attempted.">last probe</th>
               </tr></thead>
               <tbody>
                 {Object.entries(circuits).map(([k, v]: any) => (
@@ -210,15 +269,20 @@ export function Settings() {
       </div>
 
       <div className="panel">
-        <div className="font-semibold mb-2">Recent alerts</div>
+        <div className="font-semibold mb-2"
+          title="Last few alerts raised by guard / circuit breaker / resource governor. Also sent to any webhook you configured above.">
+          Recent alerts
+        </div>
         {alerts.length === 0
           ? <div className="text-sm text-slate-500">No alerts.</div>
           : (
             <table className="w-full text-sm">
               <thead><tr className="text-slate-400">
-                <th className="text-left py-1">when</th>
-                <th className="text-left">kind</th><th className="text-left">scope</th>
-                <th className="text-left">message</th><th>delivered</th>
+                <th className="text-left py-1" title="Alert timestamp (UTC).">when</th>
+                <th className="text-left" title="Alert kind: pause, throttle, circuit_open, ram_pressure, etc.">kind</th>
+                <th className="text-left" title="Which campaign / proxy pool / subsystem raised it.">scope</th>
+                <th className="text-left" title="Human-readable detail.">message</th>
+                <th title="✓ if sent to webhook(s) successfully.">delivered</th>
               </tr></thead>
               <tbody>
                 {alerts.map(a => (
@@ -234,5 +298,23 @@ export function Settings() {
           )}
       </div>
     </div>
+  );
+}
+
+function HelpBadge({ text }: { text: string }) {
+  return (
+    <span className="relative group inline-block">
+      <span className="inline-flex items-center justify-center w-4 h-4 rounded-full
+                       bg-slate-700 text-slate-300 text-[10px] cursor-help select-none">
+        ?
+      </span>
+      <span className="absolute z-20 bottom-full left-1/2 -translate-x-1/2 mb-2
+                       w-80 p-3 rounded-md bg-slate-800 border border-slate-600
+                       text-xs text-slate-200 leading-relaxed shadow-xl
+                       opacity-0 invisible group-hover:opacity-100 group-hover:visible
+                       transition pointer-events-none">
+        {text}
+      </span>
+    </span>
   );
 }

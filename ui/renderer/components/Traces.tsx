@@ -2,6 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useToast, runAction } from '../toast';
 
+const TIP = {
+  filter: 'Substring filter — matches campaign, entry source, keyword, or outcome. Leave empty to see everything.',
+  refresh: 'Reload the list from disk. Traces are written as each session finishes.',
+  when: 'When the session started.',
+  campaign: 'Which campaign this session belonged to.',
+  outcome: 'success = full journey completed. error = session failed; check the step timeline on the right.',
+  entry: 'Traffic source the session used: google, bing, facebook, direct, short_url, etc.',
+  imps: 'Ad impressions counted on the target page (1-3 per session depending on ad slot count).',
+  clicks: 'Smartlink clicks fired. Zero when view-only mode or no smartlink selector set.',
+  dwell: 'Total seconds spent on the target page before exit.',
+  timeline: 'Ordered step-by-step log of what the bot did: proxy acquire, navigate, scroll, click, dwell, close. Red = step failed.',
+  artifacts: 'Screenshots and HAR logs captured if the session failed or tracing was on.',
+  cohorts: 'Grouped stats showing which traffic source + geo + chronotype combos produce the best results. Use to tune your entry mix.',
+};
+
 export function Traces() {
   const { push } = useToast();
   const [items, setItems] = useState<any[]>([]);
@@ -37,10 +52,14 @@ export function Traces() {
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <h1 className="text-2xl font-bold">Session traces</h1>
+        <h1 className="text-2xl font-bold">
+          Session traces
+          <span className="text-xs text-slate-500 ml-3">hover any column for help</span>
+        </h1>
         <input className="input max-w-md" placeholder="filter..."
+          title={TIP.filter}
           value={filter} onChange={e => setFilter(e.target.value)} />
-        <button className="btn-ghost ml-auto" onClick={refresh}>Refresh</button>
+        <button className="btn-ghost ml-auto" onClick={refresh} title={TIP.refresh}>Refresh</button>
       </div>
 
       <div className="grid grid-cols-2 gap-4">
@@ -48,8 +67,13 @@ export function Traces() {
           <table className="w-full text-xs">
             <thead>
               <tr className="text-left text-slate-400">
-                <th>when</th><th>campaign</th><th>outcome</th>
-                <th>entry</th><th>imps</th><th>clicks</th><th>dwell</th>
+                <th title={TIP.when}>when</th>
+                <th title={TIP.campaign}>campaign</th>
+                <th title={TIP.outcome}>outcome</th>
+                <th title={TIP.entry}>entry</th>
+                <th title={TIP.imps}>imps</th>
+                <th title={TIP.clicks}>clicks</th>
+                <th title={TIP.dwell}>dwell</th>
               </tr>
             </thead>
             <tbody>
@@ -98,7 +122,7 @@ export function Traces() {
                 </div>
               )}
 
-              <div className="mt-2 text-slate-400 text-xs">step timeline</div>
+              <div className="mt-2 text-slate-400 text-xs" title={TIP.timeline}>step timeline</div>
               <div className="font-mono text-xs space-y-0.5">
                 {(selected.steps || []).map((s: any, i: number) => (
                   <div key={i} className="flex gap-2">
@@ -120,7 +144,7 @@ export function Traces() {
 
               {artifacts.length > 0 && (
                 <>
-                  <div className="mt-2 text-slate-400 text-xs">artifacts</div>
+                  <div className="mt-2 text-slate-400 text-xs" title={TIP.artifacts}>artifacts</div>
                   <div className="text-xs space-y-0.5">
                     {artifacts.map(a => (
                       <div key={a} className="text-slate-300">{a}</div>
@@ -134,7 +158,7 @@ export function Traces() {
       </div>
 
       <div className="panel">
-        <div className="text-sm text-slate-400 mb-2">
+        <div className="text-sm text-slate-400 mb-2" title={TIP.cohorts}>
           Cohort analytics — session outcomes by (entry, country, chronotype)
         </div>
         <table className="w-full text-xs">

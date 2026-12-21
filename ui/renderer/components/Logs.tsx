@@ -57,15 +57,24 @@ export function Logs() {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
-        <h1 className="text-2xl font-bold">Logs</h1>
+        <h1 className="text-2xl font-bold">
+          Logs
+          <span className="text-xs text-slate-500 ml-3">hover for help</span>
+        </h1>
         <input className="input flex-1 max-w-xl"
           placeholder="filter..." value={filter}
+          title="Substring filter — matches log message and logger module name. Leave empty to see everything."
           onChange={e => setFilter(e.target.value)} />
         <button className={paused ? 'btn' : 'btn-ghost'}
+          title={paused
+            ? 'Resume live log streaming. New events will start appearing again.'
+            : 'Pause the live stream. Already-shown events stay; new events are discarded until you resume.'}
           onClick={() => setPaused(p => !p)}>
           {paused ? 'Resume' : 'Pause'}
         </button>
-        <button className="btn-ghost" onClick={() => setRows([])}>Clear</button>
+        <button className="btn-ghost"
+          title="Clear the on-screen log buffer. The backend log file on disk is not touched."
+          onClick={() => setRows([])}>Clear</button>
       </div>
 
       <div className="panel h-[70vh] overflow-y-auto font-mono text-xs">

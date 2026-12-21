@@ -20,6 +20,7 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
   const [user, setUser] = useState('');
   const [pass, setPass] = useState('');
   const [adsKey, setAdsKey] = useState('');
+  const [testUrl, setTestUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function probe() {
@@ -129,6 +130,7 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
               </div>
               <input className="input w-full" type="password"
                      placeholder="Paste Adsterra token (or skip for now)"
+                     title="Adsterra publisher dashboard → Profile → API → Generate Token. Used by guard module to read CTR/IVT and auto-pause bad campaigns. Optional in test mode."
                      value={adsKey} onChange={e => setAdsKey(e.target.value)} />
             </div>
 
@@ -146,9 +148,13 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
         {mode === 'proxy' && (
           <div className="space-y-4">
             <div>
-              <div className="text-xs text-slate-400 mb-1">1 · Residential proxy provider</div>
+              <div className="text-xs text-slate-400 mb-1"
+                title="Which residential proxy service to use. PacketStream is cheapest to start ($5 min top-up). All five are supported — pick one.">
+                1 · Residential proxy provider
+              </div>
               <select value={provider}
                       onChange={e => setProvider(e.target.value as any)}
+                      title="Picks which provider's credentials this wizard will save to .env."
                       className="input w-full mb-2">
                 <option value="packetstream">PacketStream (recommended)</option>
                 <option value="iproyal">IPRoyal</option>
@@ -157,15 +163,21 @@ export function FirstLaunchWizard({ onDone }: { onDone: () => void }) {
                 <option value="smartproxy">SmartProxy</option>
               </select>
               <input className="input w-full mb-2" placeholder="Username"
+                     title="API username from the provider dashboard. For PacketStream this is the API tab username, not your login email."
                      value={user} onChange={e => setUser(e.target.value)} />
               <input className="input w-full" type="password" placeholder="Password"
+                     title="API password from the provider dashboard. For PacketStream it's the API password, not your login password."
                      value={pass} onChange={e => setPass(e.target.value)} />
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1">2 · Adsterra API key</div>
+              <div className="text-xs text-slate-400 mb-1"
+                title="Lets the app call Adsterra's stats API to pull impressions, CTR, IVT, CPM. Guard module uses this to auto-pause campaigns that look fraudulent.">
+                2 · Adsterra API key
+              </div>
               <input className="input w-full" type="password"
                      placeholder="Paste Adsterra API token (Profile → API tab)"
+                     title="Adsterra publisher dashboard → Profile → API → Generate Token. Scope: Stats read."
                      value={adsKey} onChange={e => setAdsKey(e.target.value)} />
             </div>
 
