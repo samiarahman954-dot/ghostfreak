@@ -1,0 +1,17 @@
+[Unit]
+Description=GhostTraffic Worker Pool
+After=network-online.target ghosttraffic-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ghosttraffic
+WorkingDirectory=/opt/ghosttraffic
+EnvironmentFile=/opt/ghosttraffic/.env
+ExecStart=/opt/ghosttraffic/.venv/bin/ghosttraffic run-pool --concurrency 3
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

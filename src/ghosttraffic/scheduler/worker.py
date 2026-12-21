@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import logging
+import random as _r
+import socket
+import uuid as _uuid
+from datetime import datetime, timedelta, timezone
+
+from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.browser.controller import BrowserController
+from ghosttraffic.campaigns.schema import Campaign
+from ghosttraffic.campaigns.store import CampaignStore
+from ghosttraffic.db.models import CampaignState, DeviceType, ProfileSession, ProfileState
+from ghosttraffic.db.session import db_session
+from ghosttraffic.journeys.planner import build_plan
+from ghosttraffic.journeys.runner import JourneyRunner
+from ghosttraffic.metrics.store import MetricsStore
+from ghosttraffic.obs.alerts import alert_sink
+from ghosttraffic.obs.metrics_prom import prom
+from ghosttraffic.obs.traces import TraceRecorder
+from ghosttraffic.profiles.vault import ProfileVault
+from ghosttraffic.proxies.router import ProxyRouter, ProxyUnavailable
+from ghosttraffic.scheduler.queue import Job
+
+log = logging.getLogger(__name__)
+
+
+def _today_utc_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _reset_counters_if_new_day(state: CampaignState) -> None:
+    today = _today_utc_str()
+    if state.counter_date != today:
+        state.counter_date = today
+        state.today_sessions = 0
+        state.today_revenue = 0.0
+
+
+def _over_budget(camp: Campaign, state: CampaignState) -> str | None:
+    if camp.daily_session_cap is not None \
+            and state.today_sessions >= camp.daily_session_cap:
+        return f"session_cap:{camp.daily_session_cap}"
+    if camp.daily_revenue_cap is not None \
+            and state.today_revenue >= camp.daily_revenue_cap:
+        return f"revenue_cap:{camp.daily_revenue_cap:.2f}"
+    return None
+
+
+class Worker:
+    def __init__(self, worker_id: str | None = None, headless: bool = True) -> None:
+        self.id = worker_id or f"{socket.gethostname()}-{_uuid.uuid4().hex[:6]}"
+        self.headless = headless
+        self.campaigns = CampaignStore()
+        self.controller = BrowserController(headless=headless)
+        try:
+            self.router = ProxyRouter.default()
+        except RuntimeError as e:
+            log.error("No proxy providers available: %s", e)
+            self.router = None
+
+    async def run_one(self, job: Job) -> bool:
+        if not self.router:
+            log.warning("no proxy router; skipping job")
+            return False
+
+        camp = self.campaigns.load(job.campaign_id)
+        if not camp:
+            log.warning("campaign missing %s", job.campaign_id)
+            return False
+
+        now = datetime.now(timezone.utc)
+
+        # --- state checks: pause / throttle / cooldown / budget --------
+        with db_session() as s:
+            store = MetricsStore(s)
+            state = store.get_state(job.campaign_id)
+            _reset_counters_if_new_day(state)
+
+            if state.paused:
+                log.info("campaign %s paused by guard — dropping job",
+                         job.campaign_id)
+                return False
+            if state.cooldown_until and state.cooldown_until > now:
+                log.info("campaign %s in fail-cooldown until %s",
+                         job.campaign_id, state.cooldown_until)
+                return False
+            if state.throttle_factor < 1.0 \
+                    and _r.random() > state.throttle_factor:
+                log.info("campaign %s throttled — skipping", job.campaign_id)
+                return False
+
+            cap = _over_budget(camp, state)
+            if cap:
+                log.info("campaign %s over budget: %s", job.campaign_id, cap)
+                if not state.paused:
+                    state.paused = True
+                    state.last_alert = f"budget:{cap}"
+                    await alert_sink.emit(
+                        "budget", job.campaign_id,
+                        f"daily cap reached: {cap}; auto-paused",
+                    )
+                return False
+
+            v = ProfileVault(s)
+            profile = v.acquire(
+                worker_id=self.id,
+                state=ProfileState.active,
+                country=job.country,
+                device_type=DeviceType(job.device_type) if job.device_type else None,
+            )
+            if not profile:
+                log.info("no eligible profile for job=%s", job.id)
+                return False
+            s.expunge(profile)
+            pid = profile.id
+
+        lease = None
+        success = False
+        session_row = None
+        try:
+            lease = self.router.acquire(
+                profile_id=str(pid),
+                country=profile.geo_country,
+                city=profile.geo_city,
+                expected_isp=profile.expected_isp,
+            )
+        except ProxyUnavailable as e:
+            log.warning("proxy unavailable: %r", e)
+            with db_session() as s:
+                ProfileVault(s).release(pid, success=False)
+            await self._register_failure(job.campaign_id, camp,
+                                         reason="proxy_unavailable")
+            return False
+
+        session_uuid = _uuid.uuid4()
+        plan = build_plan(camp, profile)
+        trace = TraceRecorder(session_uuid, job.campaign_id, str(pid))
+        try:
+            async with self.controller.session(profile, lease) as sess:
+                actor = Actor(sess)
+                runner = JourneyRunner(campaign=camp, trace=trace)
+                result = await runner.run(actor, plan)
+                success = result.success
+
+            with db_session() as s:
+                session_row = ProfileSession(
+                    id=session_uuid,
+                    profile_id=pid,
+                    campaign_id=job.campaign_id,
+                    target_url=camp.target_url,
+                    outcome="success" if result.success else "fail",
+                    impressions=result.impressions,
+                    smartlink_clicks=result.smartlink_clicks,
+                    dwell_seconds=result.dwell_seconds,
+                    error_reason=result.error,
+                    ip_used=lease.verified_ip if lease else None,
+                    entry_method=(plan.steps[0].payload.get("method")
+                                  if plan.steps else None),
+                    keyword_used=(plan.steps[0].payload.get("keyword")
+                                  if plan.steps else None),
+                    trace_dir=str(trace.dir),
+                    journey_steps=trace.steps,
+                )
+                s.add(session_row)
+                ProfileVault(s).release(
+                    pid, success=result.success,
+                    ip_used=lease.verified_ip,
+                    asn=lease.verified_asn,
+                    sticky_token=lease.endpoint.sticky_token,
+                )
+                prom.inc("gt_sessions_total",
+                          {"outcome": "ok" if result.success else "fail"})
+
+                # Update per-campaign counters and cooldown bookkeeping
+                st = MetricsStore(s).get_state(job.campaign_id)
+                _reset_counters_if_new_day(st)
+                if result.success:
+                    st.today_sessions += 1
+                    st.consecutive_failures = 0
+                else:
+                    st.consecutive_failures += 1
+                    if st.consecutive_failures >= camp.cooldown_fail_threshold:
+                        st.cooldown_until = (
+                            datetime.now(timezone.utc)
+                            + timedelta(minutes=camp.cooldown_minutes)
+                        )
+                        st.consecutive_failures = 0
+                        await alert_sink.emit(
+                            "cooldown", job.campaign_id,
+                            f"{camp.cooldown_fail_threshold} straight failures — "
+                            f"cooldown {camp.cooldown_minutes}m",
+                        )
+        except Exception as e:
+            log.exception("worker crash: %r", e)
+            with db_session() as s:
+                ProfileVault(s).release(pid, success=False)
+            await self._register_failure(job.campaign_id, camp,
+                                         reason=f"crash:{e!r}")
+        finally:
+            try:
+                trace.flush()
+            except Exception:
+                pass
+            if lease:
+                self.router.release(lease, success=success)
+        return success
+
+    async def _register_failure(self, campaign_id: str, camp: Campaign,
+                                 *, reason: str) -> None:
+        with db_session() as s:
+            st = MetricsStore(s).get_state(campaign_id)
+            _reset_counters_if_new_day(st)
+            st.consecutive_failures += 1
+            if st.consecutive_failures >= camp.cooldown_fail_threshold:
+                st.cooldown_until = (
+                    datetime.now(timezone.utc)
+                    + timedelta(minutes=camp.cooldown_minutes)
+                )
+                st.consecutive_failures = 0
+                await alert_sink.emit(
+                    "cooldown", campaign_id,
+                    f"{camp.cooldown_fail_threshold} straight failures "
+                    f"({reason}) — cooldown {camp.cooldown_minutes}m",
+                )

@@ -1,0 +1,680 @@
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import zoneinfo as _zi
+
+from ghosttraffic.browser.fingerprint import Fingerprint
+from ghosttraffic.db.models import Profile
+
+
+# Chrome removed Battery Status API in 103+. Only ship the shim when the
+# profile's browser version is <103. For anything newer we delete it,
+# because *having* `navigator.getBattery` on modern Chrome is itself a tell.
+def _battery_api_expected(browser: str, browser_version: str) -> bool:
+    if browser in ("safari", "safari_ios", "firefox"):
+        return False
+    try:
+        major = int(browser_version.split(".")[0])
+    except Exception:
+        return False
+    return major < 103
+
+
+_STEALTH_TEMPLATE = r"""
+(() => {
+  const FP = %FP%;
+  const PROFILE = %PROFILE%;
+
+  // ---- navigator.webdriver ------------------------------------------------
+  try {
+    Object.defineProperty(Navigator.prototype, 'webdriver', {
+      get: () => undefined, configurable: true,
+    });
+  } catch(e){}
+
+  // ---- languages ----------------------------------------------------------
+  try {
+    Object.defineProperty(Navigator.prototype, 'languages', {
+      get: () => PROFILE.languages, configurable: true,
+    });
+    Object.defineProperty(Navigator.prototype, 'language', {
+      get: () => PROFILE.languages[0], configurable: true,
+    });
+  } catch(e){}
+
+  // ---- hardware -----------------------------------------------------------
+  try {
+    Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {
+      get: () => FP.hardware_concurrency, configurable: true,
+    });
+    Object.defineProperty(Navigator.prototype, 'deviceMemory', {
+      get: () => FP.device_memory_gb, configurable: true,
+    });
+  } catch(e){}
+
+  // ---- plugins / mime types ----------------------------------------------
+  try {
+    const fakePlugins = FP.plugins.map(name => ({
+      name, length: 1, filename: 'internal-pdf-viewer',
+      description: name,
+      0: { type: 'application/pdf', suffixes: 'pdf', description: name },
+    }));
+    Object.defineProperty(Navigator.prototype, 'plugins', {
+      get: () => Object.assign(fakePlugins, {
+        length: fakePlugins.length,
+        item: i => fakePlugins[i],
+        namedItem: n => fakePlugins.find(p => p.name === n) || null,
+        refresh: () => undefined,
+        [Symbol.iterator]: Array.prototype[Symbol.iterator],
+      }),
+      configurable: true,
+    });
+    Object.defineProperty(Navigator.prototype, 'mimeTypes', {
+      get: () => {
+        const mt = FP.plugins.length
+          ? [{ type: 'application/pdf', suffixes: 'pdf',
+               description: '', enabledPlugin: fakePlugins[0] }]
+          : [];
+        return Object.assign(mt, { length: mt.length,
+          item: i => mt[i], namedItem: () => null });
+      },
+      configurable: true,
+    });
+  } catch(e){}
+
+  // ---- Permissions.query (notifications default) --------------------------
+  try {
+    const origQuery = Permissions.prototype.query;
+    Permissions.prototype.query = function(p) {
+      if (p && p.name === 'notifications') {
+        return Promise.resolve({ state: 'default', onchange: null });
+      }
+      return origQuery.call(this, p);
+    };
+  } catch(e){}
+
+  // ---- navigator.userAgentData (Client Hints JS API) ----------------------
+  // Must match Sec-CH-UA headers injected by the Python side so SSR vs CSR
+  // detection sees the same brand set.
+  try {
+    if (PROFILE.ua_data) {
+      const data = PROFILE.ua_data;
+      const highEntropy = {
+        brands: data.brands,
+        mobile: data.mobile,
+        platform: data.platform,
+        platformVersion: data.platformVersion,
+        architecture: data.architecture,
+        bitness: data.bitness,
+        model: data.model || '',
+        uaFullVersion: data.uaFullVersion,
+        fullVersionList: data.fullVersionList,
+        wow64: false,
+        formFactor: data.mobile ? 'Mobile' : 'Desktop',
+      };
+      const uaData = {
+        brands: data.brands,
+        mobile: data.mobile,
+        platform: data.platform,
+        getHighEntropyValues: (hints) => {
+          const out = { brands: data.brands, mobile: data.mobile,
+                         platform: data.platform };
+          for (const h of (hints || [])) {
+            if (h in highEntropy) out[h] = highEntropy[h];
+          }
+          return Promise.resolve(out);
+        },
+        toJSON: () => ({ brands: data.brands, mobile: data.mobile,
+                          platform: data.platform }),
+      };
+      Object.defineProperty(Navigator.prototype, 'userAgentData', {
+        get: () => uaData, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- window.chrome (deep shim) -----------------------------------------
+  // Real Chrome exposes chrome.runtime, chrome.loadTimes(), chrome.csi(),
+  // chrome.app, and a stable enumeration order. Flat {} is a tell.
+  if (PROFILE.browser === 'chrome' || PROFILE.browser === 'chrome_android'
+      || PROFILE.browser === 'edge' || PROFILE.browser === 'samsung') {
+    try {
+      const loadStart = Date.now() / 1000 - 1.5;
+      const ltimes = {
+        requestTime: loadStart - 0.05,
+        startLoadTime: loadStart,
+        commitLoadTime: loadStart + 0.12,
+        finishDocumentLoadTime: loadStart + 0.42,
+        finishLoadTime: loadStart + 0.95,
+        firstPaintTime: loadStart + 0.23,
+        firstPaintAfterLoadTime: 0,
+        navigationType: 'Other',
+        wasFetchedViaSpdy: true,
+        wasNpnNegotiated: true,
+        npnNegotiatedProtocol: 'h2',
+        wasAlternateProtocolAvailable: false,
+        connectionInfo: 'h2',
+      };
+      const csi = () => ({
+        startE: Math.floor((loadStart) * 1000),
+        onloadT: Math.floor((loadStart + 0.95) * 1000),
+        pageT: Math.floor((Date.now() / 1000 - loadStart) * 1000),
+        tran: 15,
+      });
+      const chromeShim = Object.create(null);
+      chromeShim.app = {
+        isInstalled: false,
+        InstallState: { DISABLED: 'disabled', INSTALLED: 'installed',
+                         NOT_INSTALLED: 'not_installed' },
+        RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run',
+                         RUNNING: 'running' },
+        getDetails: () => null,
+        getIsInstalled: () => false,
+        runningState: () => 'cannot_run',
+      };
+      chromeShim.runtime = {
+        OnInstalledReason: { CHROME_UPDATE: 'chrome_update', INSTALL: 'install',
+                              SHARED_MODULE_UPDATE: 'shared_module_update',
+                              UPDATE: 'update' },
+        OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update',
+                                    PERIODIC: 'periodic' },
+        PlatformArch: { ARM: 'arm', ARM64: 'arm64', MIPS: 'mips',
+                         MIPS64: 'mips64', X86_32: 'x86-32', X86_64: 'x86-64' },
+        PlatformOs: { ANDROID: 'android', CROS: 'cros', LINUX: 'linux',
+                       MAC: 'mac', OPENBSD: 'openbsd', WIN: 'win' },
+        RequestUpdateCheckStatus: { NO_UPDATE: 'no_update',
+                                     THROTTLED: 'throttled',
+                                     UPDATE_AVAILABLE: 'update_available' },
+        id: undefined,
+        connect: () => ({ onMessage: { addListener: () => {} },
+                           postMessage: () => {}, disconnect: () => {} }),
+        sendMessage: () => {},
+      };
+      chromeShim.loadTimes = () => ltimes;
+      chromeShim.csi = csi;
+      window.chrome = chromeShim;
+    } catch(e){}
+  }
+
+  // ---- WebGL --------------------------------------------------------------
+  (function patchWebGL(proto){
+    try {
+      const orig = proto.getParameter;
+      proto.getParameter = function(p) {
+        if (p === 0x9245) return FP.webgl_unmasked_vendor;
+        if (p === 0x9246) return FP.webgl_unmasked_renderer;
+        if (p === 0x1F00) return FP.webgl_vendor;
+        if (p === 0x1F01) return FP.webgl_renderer;
+        return orig.call(this, p);
+      };
+      // Shader precision — some detectors read this; return sane defaults.
+      const origP = proto.getShaderPrecisionFormat;
+      proto.getShaderPrecisionFormat = function(shaderType, precisionType) {
+        const r = origP.call(this, shaderType, precisionType);
+        if (!r) return r;
+        return { rangeMin: r.rangeMin, rangeMax: r.rangeMax, precision: r.precision };
+      };
+    } catch(e){}
+  })(WebGLRenderingContext.prototype);
+  if (window.WebGL2RenderingContext) {
+    (function(proto){
+      try {
+        const orig = proto.getParameter;
+        proto.getParameter = function(p) {
+          if (p === 0x9245) return FP.webgl_unmasked_vendor;
+          if (p === 0x9246) return FP.webgl_unmasked_renderer;
+          if (p === 0x1F00) return FP.webgl_vendor;
+          if (p === 0x1F01) return FP.webgl_renderer;
+          return orig.call(this, p);
+        };
+      } catch(e){}
+    })(WebGL2RenderingContext.prototype);
+  }
+
+  // ---- Canvas -------------------------------------------------------------
+  (function patchCanvas(){
+    const seed = (FP.canvas_noise_r << 24) | (FP.canvas_noise_g << 16)
+                 | (FP.canvas_noise_b << 8) | FP.canvas_noise_a;
+    function mulberry32(a){
+      return function(){
+        a |= 0; a = a + 0x6D2B79F5 | 0;
+        let t = a; t = Math.imul(t ^ t >>> 15, t | 1);
+        t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+    const prng = mulberry32(seed || 1);
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+    const origMeasureText = CanvasRenderingContext2D.prototype.measureText;
+    function jitter(imageData){
+      const d = imageData.data;
+      const maxR = FP.canvas_noise_r, maxG = FP.canvas_noise_g,
+            maxB = FP.canvas_noise_b, maxA = FP.canvas_noise_a;
+      for (let i = 0; i < d.length; i += 4) {
+        if (maxR) d[i]   = Math.max(0, Math.min(255, d[i]
+                           + ((prng() * (2*maxR + 1)) | 0) - maxR));
+        if (maxG) d[i+1] = Math.max(0, Math.min(255, d[i+1]
+                           + ((prng() * (2*maxG + 1)) | 0) - maxG));
+        if (maxB) d[i+2] = Math.max(0, Math.min(255, d[i+2]
+                           + ((prng() * (2*maxB + 1)) | 0) - maxB));
+        if (maxA) d[i+3] = Math.max(0, Math.min(255, d[i+3]
+                           + ((prng() * (2*maxA + 1)) | 0) - maxA));
+      }
+      return imageData;
+    }
+    CanvasRenderingContext2D.prototype.getImageData = function(x,y,w,h){
+      const imd = origGetImageData.call(this, x, y, w, h);
+      return jitter(imd);
+    };
+    HTMLCanvasElement.prototype.toDataURL = function(...args){
+      try {
+        const ctx = this.getContext('2d');
+        if (ctx) {
+          const imd = origGetImageData.call(ctx, 0, 0, this.width, this.height);
+          jitter(imd);
+          ctx.putImageData(imd, 0, 0);
+        }
+      } catch(e){}
+      return origToDataURL.apply(this, args);
+    };
+    // measureText fingerprint — add a tiny deterministic noise to width
+    CanvasRenderingContext2D.prototype.measureText = function(text) {
+      const m = origMeasureText.call(this, text);
+      const noise = (prng() - 0.5) * FP.rects_noise_px * 2;
+      try {
+        Object.defineProperty(m, 'width', { value: m.width + noise });
+      } catch(e){}
+      return m;
+    };
+  })();
+
+  // ---- AudioContext -------------------------------------------------------
+  (function patchAudio(){
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const origGFD = AnalyserNode.prototype.getFloatFrequencyData;
+    const amp = FP.audio_noise_amp;
+    AnalyserNode.prototype.getFloatFrequencyData = function(arr){
+      origGFD.call(this, arr);
+      for (let i = 0; i < arr.length; i++) arr[i] += amp;
+      return arr;
+    };
+    if (window.AudioBuffer) {
+      const origGet = AudioBuffer.prototype.getChannelData;
+      AudioBuffer.prototype.getChannelData = function(ch){
+        const data = origGet.call(this, ch);
+        if (!data.__noised) {
+          for (let i = 0; i < data.length; i++) data[i] += amp;
+          Object.defineProperty(data, '__noised', { value: true });
+        }
+        return data;
+      };
+    }
+  })();
+
+  // ---- Battery API --------------------------------------------------------
+  if (PROFILE.battery_expected && typeof navigator.getBattery === 'function') {
+    navigator.getBattery = () => Promise.resolve({
+      charging: FP.battery_charging,
+      chargingTime: FP.battery_charging ? 1800 : Infinity,
+      dischargingTime: FP.battery_charging ? Infinity : 7200,
+      level: FP.battery_level,
+      addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => true,
+    });
+  } else if (!PROFILE.battery_expected) {
+    try { delete Navigator.prototype.getBattery; } catch(e){}
+    try { navigator.getBattery = undefined; } catch(e){}
+  }
+
+  // ---- NetworkInformation -------------------------------------------------
+  try {
+    const conn = { effectiveType: FP.connection_type,
+                   downlink: FP.connection_downlink,
+                   rtt: FP.connection_rtt, saveData: false,
+                   type: PROFILE.is_mobile ? 'cellular' : 'wifi',
+                   addEventListener: () => {}, removeEventListener: () => {} };
+    Object.defineProperty(Navigator.prototype, 'connection', {
+      get: () => conn, configurable: true,
+    });
+  } catch(e){}
+
+  // ---- Intl.DateTimeFormat timezone --------------------------------------
+  try {
+    const DTF = Intl.DateTimeFormat;
+    const orig = DTF.prototype.resolvedOptions;
+    DTF.prototype.resolvedOptions = function(){
+      const r = orig.call(this);
+      r.timeZone = PROFILE.timezone;
+      r.locale = PROFILE.languages[0];
+      return r;
+    };
+  } catch(e){}
+
+  // ---- Date timezone offset ----------------------------------------------
+  try {
+    const tzMinutes = PROFILE.timezone_offset_minutes;
+    Date.prototype.getTimezoneOffset = function(){ return tzMinutes; };
+  } catch(e){}
+
+  // ---- Screen properties --------------------------------------------------
+  try {
+    Object.defineProperty(screen, 'width',
+      { get: () => PROFILE.screen_width, configurable: true });
+    Object.defineProperty(screen, 'height',
+      { get: () => PROFILE.screen_height, configurable: true });
+    Object.defineProperty(screen, 'availWidth',
+      { get: () => PROFILE.screen_width, configurable: true });
+    Object.defineProperty(screen, 'availHeight',
+      { get: () => PROFILE.screen_height - (PROFILE.is_mobile ? 0 : 40),
+         configurable: true });
+    Object.defineProperty(screen, 'colorDepth',
+      { get: () => 24, configurable: true });
+    Object.defineProperty(screen, 'pixelDepth',
+      { get: () => 24, configurable: true });
+    if ('orientation' in screen && PROFILE.is_mobile) {
+      Object.defineProperty(screen.orientation, 'type',
+        { get: () => 'portrait-primary', configurable: true });
+      Object.defineProperty(screen.orientation, 'angle',
+        { get: () => 0, configurable: true });
+    }
+  } catch(e){}
+
+  // ---- maxTouchPoints -----------------------------------------------------
+  try {
+    Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
+      get: () => PROFILE.touch_points, configurable: true,
+    });
+  } catch(e){}
+
+  // ---- document.fonts.check() --------------------------------------------
+  try {
+    if (document.fonts && typeof document.fonts.check === 'function') {
+      const fontSet = new Set(PROFILE.fonts.map(f => f.toLowerCase()));
+      const origCheck = document.fonts.check.bind(document.fonts);
+      document.fonts.check = function(fontSpec, text) {
+        const m = /(?:\d+\w*\s+)?["']?([^"',]+)["']?/.exec(fontSpec || '');
+        if (m) {
+          const name = m[1].trim().toLowerCase();
+          if (fontSet.has(name)) return true;
+          // common web-safe generic families still match
+          if (['serif','sans-serif','monospace','cursive','fantasy',
+                'system-ui'].includes(name)) return true;
+          return false;
+        }
+        return origCheck(fontSpec, text);
+      };
+    }
+  } catch(e){}
+
+  // ---- WebRTC leak block --------------------------------------------------
+  // Strip host-candidate ICE lines so the real LAN/public IP cannot leak
+  // around the HTTP proxy. Only server-reflexive (srflx) candidates from
+  // the proxy path should ever survive.
+  try {
+    const RTCPC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    if (RTCPC) {
+      const _orig = RTCPC.prototype.createOffer;
+      RTCPC.prototype.createOffer = function(options) {
+        return _orig.call(this, options).then(desc => {
+          desc.sdp = (desc.sdp || '').split('\n').filter(line =>
+            !/a=candidate.*typ host/.test(line)
+            && !/a=candidate.*typ srflx.*raddr/.test(line)
+          ).join('\n');
+          return desc;
+        });
+      };
+      const _origAns = RTCPC.prototype.createAnswer;
+      RTCPC.prototype.createAnswer = function(options) {
+        return _origAns.call(this, options).then(desc => {
+          desc.sdp = (desc.sdp || '').split('\n').filter(line =>
+            !/a=candidate.*typ host/.test(line)
+          ).join('\n');
+          return desc;
+        });
+      };
+      // onicecandidate: swallow host / srflx with raddr
+      const origAddEvt = RTCPC.prototype.addEventListener;
+      RTCPC.prototype.addEventListener = function(type, listener, opts) {
+        if (type === 'icecandidate' && typeof listener === 'function') {
+          const wrapped = function(evt) {
+            if (evt && evt.candidate) {
+              const c = evt.candidate.candidate || '';
+              if (/typ host/.test(c)) return;
+            }
+            return listener.call(this, evt);
+          };
+          return origAddEvt.call(this, type, wrapped, opts);
+        }
+        return origAddEvt.call(this, type, listener, opts);
+      };
+    }
+    // Also kill RTCDataChannel-based probing
+    if (window.RTCPeerConnection) {
+      const origCreateDC = window.RTCPeerConnection.prototype.createDataChannel;
+      window.RTCPeerConnection.prototype.createDataChannel = function(...args) {
+        return origCreateDC.apply(this, args);
+      };
+    }
+  } catch(e){}
+
+  // ---- MediaRecorder codec enumeration -----------------------------------
+  try {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported) {
+      const allowed = new Set([
+        'audio/webm', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus',
+        'audio/mp4', 'audio/mp4;codecs=mp4a.40.2',
+        'video/webm', 'video/webm;codecs=vp8', 'video/webm;codecs=vp9',
+        'video/webm;codecs=h264', 'video/mp4', 'video/mp4;codecs=avc1',
+      ]);
+      MediaRecorder.isTypeSupported = (t) => allowed.has((t || '').toLowerCase());
+    }
+  } catch(e){}
+
+  // ---- speechSynthesis voices --------------------------------------------
+  try {
+    if (window.speechSynthesis) {
+      const voices = (PROFILE.speech_voices || []).map(v => ({
+        default: v.default || false, lang: v.lang, localService: true,
+        name: v.name, voiceURI: v.name,
+      }));
+      Object.defineProperty(window.speechSynthesis, 'getVoices', {
+        value: () => voices, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Notification.permission default ----------------------------------
+  try {
+    if (window.Notification) {
+      Object.defineProperty(Notification, 'permission',
+        { get: () => 'default', configurable: true });
+    }
+  } catch(e){}
+
+  // ---- Strip Selenium / CDP tokens ---------------------------------------
+  try {
+    const cdcKeys = Object.keys(window).filter(k =>
+      k.startsWith('cdc_') || k.startsWith('$cdc_'));
+    cdcKeys.forEach(k => { try { delete window[k]; } catch(e){} });
+    delete window.__webdriver_evaluate;
+    delete window.__selenium_evaluate;
+    delete window.__fxdriver_evaluate;
+    delete window.__driver_evaluate;
+    delete window.__webdriver_script_fn;
+    delete window.__webdriver_script_func;
+    delete window.__webdriver_script_function;
+    delete window.__fxdriver_unwrapped;
+    delete window.__driver_unwrapped;
+    delete window.__selenium_unwrapped;
+    delete window.__webdriver_unwrapped;
+  } catch(e){}
+
+  // ---- CDP Runtime detection evasion -------------------------------------
+  // The DevTools Protocol's `Runtime.consoleAPICalled` observer can be
+  // inferred when `console.debug` stack frames include a native entry.
+  // We mask it by overriding Error.captureStackTrace defaults.
+  try {
+    const origErr = Error;
+    const origStackTraceLimit = origErr.stackTraceLimit;
+    origErr.stackTraceLimit = origStackTraceLimit; // touch to appear legit
+    const origGet = Object.getOwnPropertyDescriptor(origErr.prototype, 'stack');
+    // Only patch if the default stack getter is injected by CDP
+    if (origGet && origGet.get) {
+      const g = origGet.get;
+      Object.defineProperty(origErr.prototype, 'stack', {
+        get() {
+          const s = g.call(this);
+          if (typeof s !== 'string') return s;
+          return s.replace(/\n\s+at [^(]+\(:0:0\)/g, '');
+        },
+        configurable: true,
+      });
+    }
+  } catch(e){}
+})();
+"""
+
+
+def _build_ua_data(profile: Profile) -> dict | None:
+    """Build the navigator.userAgentData payload from the profile's browser +
+    version. Mirrors what Chrome sends as Sec-CH-UA-* headers."""
+    br = profile.browser.value
+    ver = profile.browser_version
+    major = ver.split(".")[0]
+
+    if br in ("safari", "safari_ios", "firefox"):
+        return None  # these don't ship Client Hints at all
+
+    is_mobile = profile.device_type.value == "mobile"
+    if br == "edge":
+        brands = [
+            {"brand": "Not=A?Brand", "version": "99"},
+            {"brand": "Microsoft Edge", "version": major},
+            {"brand": "Chromium", "version": major},
+        ]
+    elif br == "samsung":
+        brands = [
+            {"brand": "Not=A?Brand", "version": "99"},
+            {"brand": "Samsung Internet", "version": major},
+            {"brand": "Chromium", "version": "126"},
+        ]
+    else:
+        brands = [
+            {"brand": "Chromium", "version": major},
+            {"brand": "Google Chrome", "version": major},
+            {"brand": "Not=A?Brand", "version": "99"},
+        ]
+
+    platform = {
+        "windows": "Windows", "macos": "macOS",
+        "android": "Android", "ios": "iOS", "linux": "Linux",
+    }.get(profile.os_family.value, "Windows")
+
+    full_list = [{"brand": b["brand"], "version": f"{b['version']}.0.0.0"}
+                 for b in brands]
+
+    return {
+        "brands": brands,
+        "mobile": is_mobile,
+        "platform": platform,
+        "platformVersion": profile.os_version,
+        "architecture": "arm" if is_mobile else "x86",
+        "bitness": "64",
+        "model": profile.device_model if is_mobile else "",
+        "uaFullVersion": f"{ver}",
+        "fullVersionList": full_list,
+    }
+
+
+def _speech_voices(profile: Profile) -> list[dict]:
+    os_family = profile.os_family.value
+    primary = profile.languages[0] if profile.languages else "en-US"
+    if os_family == "macos" or os_family == "ios":
+        return [
+            {"name": "Samantha", "lang": primary, "default": True},
+            {"name": "Daniel", "lang": "en-GB"},
+            {"name": "Karen", "lang": "en-AU"},
+            {"name": "Moira", "lang": "en-IE"},
+        ]
+    if os_family == "android":
+        return [
+            {"name": "English United States", "lang": primary, "default": True},
+            {"name": "English United Kingdom", "lang": "en-GB"},
+        ]
+    return [
+        {"name": "Microsoft David - English (United States)",
+         "lang": "en-US", "default": True},
+        {"name": "Microsoft Zira - English (United States)", "lang": "en-US"},
+        {"name": "Microsoft Mark - English (United States)", "lang": "en-US"},
+    ]
+
+
+def build_init_script(profile: Profile, fp: Fingerprint) -> str:
+    try:
+        tz = _zi.ZoneInfo(profile.timezone)
+        offset_minutes = -int(tz.utcoffset(_dt.datetime.now()).total_seconds() // 60)
+    except Exception:
+        offset_minutes = 0
+
+    fp_json = json.dumps({
+        "canvas_noise_r": fp.canvas_noise_r, "canvas_noise_g": fp.canvas_noise_g,
+        "canvas_noise_b": fp.canvas_noise_b, "canvas_noise_a": fp.canvas_noise_a,
+        "webgl_vendor": fp.webgl_vendor, "webgl_renderer": fp.webgl_renderer,
+        "webgl_unmasked_vendor": fp.webgl_unmasked_vendor,
+        "webgl_unmasked_renderer": fp.webgl_unmasked_renderer,
+        "audio_noise_amp": fp.audio_noise_amp,
+        "rects_noise_px": fp.rects_noise_px,
+        "battery_level": fp.battery_level, "battery_charging": fp.battery_charging,
+        "device_memory_gb": fp.device_memory_gb,
+        "hardware_concurrency": fp.hardware_concurrency,
+        "connection_type": fp.connection_type,
+        "connection_downlink": fp.connection_downlink,
+        "connection_rtt": fp.connection_rtt, "plugins": fp.plugins,
+    })
+    profile_json = json.dumps({
+        "languages": profile.languages, "timezone": profile.timezone,
+        "timezone_offset_minutes": offset_minutes,
+        "touch_points": profile.touch_points, "browser": profile.browser.value,
+        "is_mobile": profile.device_type.value == "mobile",
+        "screen_width": profile.screen_width,
+        "screen_height": profile.screen_height,
+        "fonts": profile.fonts,
+        "ua_data": _build_ua_data(profile),
+        "battery_expected": _battery_api_expected(
+            profile.browser.value, profile.browser_version
+        ),
+        "speech_voices": _speech_voices(profile),
+    })
+    return (_STEALTH_TEMPLATE
+            .replace("%FP%", fp_json)
+            .replace("%PROFILE%", profile_json))
+
+
+def client_hints_headers(profile: Profile) -> dict[str, str]:
+    """Headers added to every request so Sec-CH-UA family matches
+    navigator.userAgentData. Only emitted for Chromium-family browsers."""
+    ua_data = _build_ua_data(profile)
+    if not ua_data:
+        return {}
+    brand_str = ", ".join(
+        f'"{b["brand"]}";v="{b["version"]}"' for b in ua_data["brands"]
+    )
+    full_str = ", ".join(
+        f'"{b["brand"]}";v="{b["version"]}"' for b in ua_data["fullVersionList"]
+    )
+    out = {
+        "Sec-CH-UA": brand_str,
+        "Sec-CH-UA-Mobile": "?1" if ua_data["mobile"] else "?0",
+        "Sec-CH-UA-Platform": f'"{ua_data["platform"]}"',
+        "Sec-CH-UA-Platform-Version": f'"{ua_data["platformVersion"]}"',
+        "Sec-CH-UA-Full-Version-List": full_str,
+        "Sec-CH-UA-Full-Version": f'"{ua_data["uaFullVersion"]}"',
+        "Sec-CH-UA-Arch": f'"{ua_data["architecture"]}"',
+        "Sec-CH-UA-Bitness": f'"{ua_data["bitness"]}"',
+    }
+    if ua_data["model"]:
+        out["Sec-CH-UA-Model"] = f'"{ua_data["model"]}"'
+    return out

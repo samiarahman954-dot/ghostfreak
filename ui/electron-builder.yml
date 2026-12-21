@@ -1,0 +1,34 @@
+appId: ai.ank.ghosttraffic
+productName: GhostTraffic
+copyright: Copyright 2026
+asar: true
+directories:
+  output: dist-installer
+  buildResources: build-resources
+
+files:
+  - main/**/*
+  - preload/**/*
+  - renderer-dist/**/*
+  - package.json
+
+extraResources:
+  # PyInstaller produces `dist-backend/ghosttraffic-backend/` — flatten one
+  # level so the exe sits at resources/backend/ghosttraffic-backend.exe
+  - from: ../dist-backend/ghosttraffic-backend
+    to: backend
+    filter: ["**/*"]
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+  artifactName: GhostTraffic-Setup-${version}.exe
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: GhostTraffic

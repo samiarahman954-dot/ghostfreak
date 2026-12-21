@@ -1,0 +1,89 @@
+"""Shared helpers for entry implementations: referrer-set navigation,
+consent dismissers, SERP click position sampler."""
+from __future__ import annotations
+
+import random
+from typing import Awaitable, Callable
+from urllib.parse import urlparse
+
+from playwright.async_api import Page
+
+
+async def goto_with_referrer(page: Page, url: str, referrer: str,
+                              timeout_ms: int = 45_000) -> None:
+    """Navigate with Playwright's `referer` kwarg so the page sees the exact
+    Referer header + `document.referrer` value we want."""
+    await page.goto(url, referer=referrer, wait_until="domcontentloaded",
+                    timeout=timeout_ms)
+
+
+async def dismiss_consent(page: Page, extra_text: list[str] | None = None) -> bool:
+    """Click the first visible consent/cookie-banner button we can find.
+    Returns True if something was clicked."""
+    texts = [
+        "Accept all", "Accept All", "I agree", "I Agree", "Allow all",
+        "Got it", "OK", "Alle akzeptieren", "Tout accepter",
+        "Aceptar todo", "Accetta tutto", "Принять все", "同意",
+        "全部接受", "모두 동의", "すべて受け入れる",
+    ] + (extra_text or [])
+    selectors = ",".join(f'button:has-text("{t}")' for t in texts)
+    try:
+        btn = await page.query_selector(selectors)
+        if btn and await btn.is_visible():
+            await btn.click(timeout=3_000)
+            await page.wait_for_load_state("domcontentloaded", timeout=5_000)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def sample_click_rank(rng: random.Random) -> int:
+    """Return 0-indexed SERP rank to click. Realistic distribution: most
+    clicks go to #1-#3, long tail out to #8. Never below #0."""
+    r = rng.random()
+    if r < 0.40:
+        return 0
+    if r < 0.60:
+        return 1
+    if r < 0.72:
+        return 2
+    if r < 0.82:
+        return 3
+    if r < 0.90:
+        return 4
+    if r < 0.95:
+        return 5
+    return rng.randint(6, 8)
+
+
+async def click_first_matching_link(page: Page, selector: str,
+                                     hostname: str,
+                                     rng: random.Random,
+                                     max_scan: int = 25) -> bool:
+    """Scan up to max_scan links; click the first whose href host == hostname.
+    If none match, pick a reasonable rank (SERP click-noise) and click that."""
+    links = await page.query_selector_all(selector)
+    target_hits: list[int] = []
+    for i, link in enumerate(links[:max_scan]):
+        try:
+            href = await link.get_attribute("href")
+            if href and hostname in urlparse(href).hostname or "":
+                target_hits.append(i)
+        except Exception:
+            continue
+
+    if target_hits:
+        idx = target_hits[0]
+    elif links:
+        idx = min(sample_click_rank(rng), len(links) - 1)
+    else:
+        return False
+
+    try:
+        await links[idx].scroll_into_view_if_needed(timeout=3_000)
+        await page.wait_for_timeout(rng.randint(300, 900))
+        await links[idx].click()
+        return True
+    except Exception:
+        return False

@@ -1,0 +1,80 @@
+name: Build Windows .exe installer
+
+# Runs on every push to main AND when manually dispatched. Produces a
+# GhostTraffic-Setup-<ver>.exe and uploads it as a workflow artifact.
+# Create a tag `v*` to also attach the installer to a GitHub Release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Python deps
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install -e ".[redis,crypto,migrations,dev]"
+          python -m pip install pyinstaller==6.*
+
+      - name: Playwright chromium
+        run: python -m playwright install chromium
+
+      - name: Run unit tests
+        run: pytest tests/ -q --ignore=tests/integration
+
+      - name: PyInstaller backend
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm `
+              --distpath build\dist --workpath build\work `
+              build\backend.spec
+          if (Test-Path dist-backend) { Remove-Item -Recurse -Force dist-backend }
+          Copy-Item -Recurse build\dist\ghosttraffic-backend dist-backend
+
+      - name: npm install (ui)
+        working-directory: ui
+        run: npm ci
+
+      - name: Vite build
+        working-directory: ui
+        run: npm run build:renderer
+
+      - name: Electron-builder (NSIS .exe)
+        working-directory: ui
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostTraffic-Setup-Windows
+          path: ui/dist-installer/*.exe
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (tag builds)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ui/dist-installer/*.exe
+          generate_release_notes: true

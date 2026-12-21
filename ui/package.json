@@ -1,0 +1,32 @@
+{
+  "name": "ghosttraffic-ui",
+  "version": "0.7.0",
+  "description": "GhostTraffic desktop controller",
+  "main": "main/index.js",
+  "author": "chef",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "start:electron": "electron .",
+    "dev:electron": "concurrently -k \"npm run dev\" \"wait-on http://localhost:5173 && electron .\"",
+    "pack": "npm run build:renderer && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.5.1",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  }
+}

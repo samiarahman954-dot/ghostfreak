@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import logging
+import random
+
+from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.behavior.view_only import pick_hover_target
+from ghosttraffic.campaigns.schema import Campaign
+from ghosttraffic.journeys.entries import (
+    enter_direct, enter_via_bing, enter_via_google, enter_via_social,
+)
+from ghosttraffic.journeys.entries import ENTRY_REGISTRY
+from ghosttraffic.journeys.funnel import run_funnel
+from ghosttraffic.journeys.smartlink import click_smartlink, dwell_on_offer
+from ghosttraffic.journeys.target import on_target
+from ghosttraffic.journeys.types import JourneyPlan, JourneyResult, StepKind
+from ghosttraffic.journeys.warmup import browse_decoys
+from ghosttraffic.obs.traces import TraceRecorder
+
+log = logging.getLogger(__name__)
+
+
+class JourneyRunner:
+    def __init__(self, campaign: Campaign | None = None,
+                 trace: TraceRecorder | None = None,
+                 rng: random.Random | None = None) -> None:
+        self._rng = rng or random.Random()
+        self.campaign = campaign
+        self.trace = trace
+
+    async def run(self, actor: Actor, plan: JourneyPlan) -> JourneyResult:
+        result = JourneyResult(campaign_id=plan.campaign_id,
+                               profile_id=plan.profile_id,
+                               success=False, completed_steps=[])
+        reached_target = False
+        camp = self.campaign
+
+        for step in plan.steps:
+            try:
+                if step.kind == StepKind.entry:
+                    ok = await self._do_entry(actor, step.payload)
+                    if not ok and step.payload["method"] != "direct":
+                        ok = await enter_direct(actor, url=step.payload["target_url"])
+                    if not ok:
+                        result.error = f"entry failed: {step.label}"
+                        if self.trace:
+                            await self.trace.capture_failure(
+                                actor.page, step.label, RuntimeError("entry failed")
+                            )
+                        return result
+                    if self.trace:
+                        self.trace.step(step.label, "ok",
+                                         {"method": step.payload["method"]})
+
+                elif step.kind == StepKind.warmup:
+                    await browse_decoys(actor, n=step.payload["n"], rng=self._rng)
+                    if self.trace:
+                        self.trace.step(step.label, "ok")
+
+                elif step.kind == StepKind.target:
+                    if not self._on_target_host(actor, plan):
+                        await enter_direct(actor, url=plan.steps[0].payload["target_url"])
+                    dwelled = await on_target(
+                        actor,
+                        min_seconds=step.payload["min_seconds"],
+                        max_seconds=step.payload["max_seconds"],
+                        rng=self._rng,
+                        hover_selector=pick_hover_target(self._rng)
+                                       if camp and camp.view_only_mode else None,
+                    )
+                    result.dwell_seconds += dwelled
+                    result.impressions += self._rng.randint(1, 3)
+                    reached_target = True
+                    # tab-switch simulation
+                    if camp and self._rng.random() < camp.tab_switch_probability:
+                        await self._simulate_tab_switch(actor)
+                    # funnel after target if configured
+                    if camp and camp.funnel_steps:
+                        labels = await run_funnel(actor, camp.funnel_steps,
+                                                   rng=self._rng)
+                        for lbl in labels:
+                            result.completed_steps.append(lbl)
+                            if self.trace:
+                                self.trace.step(lbl, "ok")
+                    if self.trace:
+                        self.trace.step(step.label, "ok",
+                                         {"dwell": round(dwelled, 2)})
+
+                elif step.kind == StepKind.smartlink:
+                    if not reached_target:
+                        continue
+                    if camp and camp.view_only_mode:
+                        # view-only: never click smartlinks
+                        continue
+                    ok = await click_smartlink(
+                        actor,
+                        selector=step.payload.get("selector"),
+                        url=step.payload.get("url"),
+                        rng=self._rng,
+                    )
+                    if ok:
+                        result.smartlink_clicks += 1
+                        if self.trace:
+                            self.trace.step(step.label, "ok")
+                    elif self.trace:
+                        self.trace.step(step.label, "fail")
+
+                elif step.kind == StepKind.offer_dwell:
+                    if result.smartlink_clicks == 0:
+                        continue
+                    extra = await dwell_on_offer(
+                        actor,
+                        min_seconds=step.payload["min_seconds"],
+                        max_seconds=step.payload["max_seconds"],
+                        rng=self._rng,
+                    )
+                    result.dwell_seconds += extra
+                    if self.trace:
+                        self.trace.step(step.label, "ok",
+                                         {"dwell": round(extra, 2)})
+
+                elif step.kind == StepKind.exit:
+                    try:
+                        await actor.close_tab_like_human()
+                    except Exception:
+                        pass
+                    if self.trace:
+                        self.trace.step(step.label, "ok")
+
+                result.completed_steps.append(step.label)
+
+            except Exception as e:
+                log.warning("step failed step=%s err=%r", step.label, e)
+                result.error = f"{step.label}: {e!r}"
+                if self.trace:
+                    await self.trace.capture_failure(actor.page, step.label, e)
+                return result
+
+        result.success = True
+        return result
+
+    async def _do_entry(self, actor: Actor, p: dict) -> bool:
+        """Dispatch to the entry coroutine registered for this method.
+        Falls back to direct if the registry has no handler."""
+        method = p["method"]
+        fn = ENTRY_REGISTRY.get(method)
+        if fn is None:
+            return await enter_direct(actor, url=p["target_url"])
+
+        # Compose the kwargs each entry CAN need; unused ones are swallowed.
+        kwargs = {
+            "keyword": p.get("keyword"),
+            "target_url": p.get("target_url"),
+            "target_hostname": p.get("target_hostname"),
+            "find_by_hostname": p.get("find_by_hostname", True),
+            "rng": self._rng,
+        }
+        # `direct` has a different signature — handle it narrowly.
+        if method == "direct":
+            return await enter_direct(actor, url=p["target_url"])
+        try:
+            return await fn(actor, **kwargs)
+        except TypeError:
+            # Some older entries don't accept every kwarg; retry with the
+            # minimal set the registry promises.
+            return await fn(actor, target_url=p.get("target_url"),
+                            keyword=p.get("keyword", ""),
+                            rng=self._rng)
+
+    def _on_target_host(self, actor: Actor, plan: JourneyPlan) -> bool:
+        try:
+            host = actor.page.url.split("/")[2]
+            return plan.steps[0].payload["target_hostname"] in host
+        except Exception:
+            return False
+
+    async def _simulate_tab_switch(self, actor: Actor) -> None:
+        """Emit page-visibility events so site-side analytics sees the user
+        leave and come back — real users do this all the time."""
+        try:
+            await actor.page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden',
+                    { get: () => true, configurable: true });
+                Object.defineProperty(document, 'visibilityState',
+                    { get: () => 'hidden', configurable: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            await actor.page.wait_for_timeout(self._rng.uniform(4000, 18000))
+            await actor.page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden',
+                    { get: () => false, configurable: true });
+                Object.defineProperty(document, 'visibilityState',
+                    { get: () => 'visible', configurable: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+        except Exception:
+            pass

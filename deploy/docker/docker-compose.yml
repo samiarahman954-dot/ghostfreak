@@ -1,0 +1,42 @@
+version: "3.9"
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    depends_on: [redis]
+    environment:
+      DATABASE_URL: sqlite:////data/ghosttraffic.db
+      REDIS_URL: redis://redis:6379/0
+      GT_API_PORT: 8787
+    env_file: [.env]
+    ports: ["127.0.0.1:8787:8787"]
+    volumes:
+      - gt-data:/data
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    depends_on: [redis, api]
+    environment:
+      DATABASE_URL: sqlite:////data/ghosttraffic.db
+      REDIS_URL: redis://redis:6379/0
+    env_file: [.env]
+    volumes:
+      - gt-data:/data
+    command: ["ghosttraffic", "run-pool", "--concurrency", "3"]
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+
+volumes:
+  gt-data:
+  redis-data:

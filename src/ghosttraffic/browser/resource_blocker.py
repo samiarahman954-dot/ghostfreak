@@ -1,0 +1,72 @@
+"""Per-request resource blocker. Attached as a Playwright `route` on the
+context, it kills high-cost resource types that an ad network doesn't need
+to see loaded for the view/click to register.
+
+RAM/bandwidth savings per session with mode="balanced":
+  images:  ~40-120 MB per ad-heavy page
+  fonts:   ~5-15 MB
+  media:   ~30-200 MB (if any video/audio on the target)
+  stylesheets: ~2-5 MB — but blocking these breaks visual target checks, so
+               we leave them on in every mode.
+
+Tradeoff: some ad scripts probe `document.images[*].naturalWidth > 0` or
+similar — the blocker flips image response to a 1x1 PNG rather than aborting,
+so the DOM still has the <img> but it occupies zero decode memory."""
+from __future__ import annotations
+
+import logging
+from typing import Iterable
+
+log = logging.getLogger(__name__)
+
+# 1x1 transparent PNG
+_PIXEL = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDAT\x08\x99c\xf8\x0f"
+    b"\x00\x00\x01\x01\x00\x01\xf1\xa0\xa2{\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+MODES: dict[str, set[str]] = {
+    "off":      set(),
+    "balanced": {"image", "media", "font"},
+    "aggressive": {"image", "media", "font", "stylesheet", "other"},
+}
+
+
+async def install(context, mode: str = "balanced",
+                  allow_hosts: Iterable[str] | None = None) -> None:
+    """Attach the blocker to a BrowserContext. Idempotent on repeated calls
+    for the same context — Playwright deduplicates routes internally."""
+    blocked = MODES.get(mode, MODES["balanced"])
+    if not blocked:
+        return
+    allow_set = set(allow_hosts or ())
+
+    async def _route(route):
+        req = route.request
+        try:
+            # Honor the target host (we always want it to see full assets)
+            if allow_set:
+                from urllib.parse import urlparse
+                host = urlparse(req.url).hostname or ""
+                if any(host.endswith(h) for h in allow_set):
+                    await route.continue_()
+                    return
+            if req.resource_type in blocked:
+                if req.resource_type == "image":
+                    # Serve a 1x1 PNG so images still exist in the DOM but
+                    # occupy zero decode memory.
+                    await route.fulfill(status=200, content_type="image/png",
+                                         body=_PIXEL)
+                else:
+                    await route.abort()
+                return
+            await route.continue_()
+        except Exception as e:  # pragma: no cover
+            log.debug("resource blocker error: %r", e)
+            try:
+                await route.continue_()
+            except Exception:
+                pass
+
+    await context.route("**/*", _route)

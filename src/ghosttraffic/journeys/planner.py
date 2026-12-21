@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import random
+
+from ghosttraffic.campaigns.schema import Campaign
+from ghosttraffic.db.models import Profile
+from ghosttraffic.journeys.registry import sample_entry
+from ghosttraffic.journeys.types import JourneyPlan, Step, StepKind
+
+# Multi-hop referrer seeds: used when campaign.referrer_chain_depth > 0.
+# The planner emits that many "warmup" steps before the main entry, each
+# visiting one of these so the final target lands with a real-looking chain.
+REFERRER_CHAIN_SEEDS = (
+    "https://www.google.com/",
+    "https://duckduckgo.com/",
+    "https://www.wikipedia.org/",
+    "https://news.ycombinator.com/",
+    "https://www.pinterest.com/",
+)
+
+
+def _pick_weighted(weights: dict[str, float], rng: random.Random) -> str:
+    items = [(k, v) for k, v in weights.items() if v > 0]
+    if not items:
+        return ""
+    total = sum(v for _, v in items)
+    r = rng.random() * total
+    acc = 0.0
+    for k, v in items:
+        acc += v
+        if r <= acc:
+            return k
+    return items[-1][0]
+
+
+def _pick_target_url(campaign: Campaign, rng: random.Random) -> str:
+    pool = [campaign.target_url] + list(campaign.target_urls_extra or [])
+    return rng.choice(pool) if pool else campaign.target_url
+
+
+def build_plan(campaign: Campaign, profile: Profile,
+               rng: random.Random | None = None) -> JourneyPlan:
+    rng = rng or random.Random()
+
+    # Full v0.5.0 registry sampler — honors geo/device gates and uses
+    # campaign.entry_weights as the override map. Legacy 4-source weights
+    # remain valid; new source ids (yandex, tiktok, whatsapp, ...) just slot in.
+    has_kw = bool(campaign.target_keywords)
+    entry = sample_entry(
+        profile_geo=profile.geo_country,
+        profile_device=profile.device_type.value,
+        has_keyword=has_kw,
+        override=campaign.entry_weights or None,
+        rng=rng,
+    )
+    target_url = _pick_target_url(campaign, rng)
+
+    kws = campaign.target_keywords or ["random"]
+    profile_kws = profile.search_keywords or []
+    matched = [k for k in kws if any(pk.lower() in k.lower() for pk in profile_kws)]
+    keyword = rng.choice(matched or kws)
+
+    steps: list[Step] = []
+    est = 0.0
+
+    # Optional deeper referrer chain
+    for i in range(min(3, max(0, campaign.referrer_chain_depth))):
+        seed = rng.choice(REFERRER_CHAIN_SEEDS)
+        steps.append(Step(kind=StepKind.warmup,
+                          label=f"ref_hop_{i}",
+                          payload={"n": 1, "fixed_url": seed}))
+        est += 25
+
+    steps.append(Step(
+        kind=StepKind.entry, label=f"entry:{entry}",
+        payload={"method": entry, "keyword": keyword,
+                 "target_url": target_url,
+                 "target_hostname": campaign.target_hostname,
+                 "find_by_hostname": campaign.serp_find_by_hostname},
+    ))
+    est += 45
+
+    if campaign.warmup_enabled:
+        n = rng.randint(campaign.warmup_sites_min, campaign.warmup_sites_max)
+        if n > 0:
+            steps.append(Step(kind=StepKind.warmup,
+                              label=f"warmup:{n}sites", payload={"n": n}))
+            est += n * 30
+
+    steps.append(Step(
+        kind=StepKind.target, label="target_dwell",
+        payload={"min_seconds": campaign.target_dwell_seconds_min,
+                 "max_seconds": campaign.target_dwell_seconds_max},
+    ))
+    est += (campaign.target_dwell_seconds_min + campaign.target_dwell_seconds_max) / 2
+
+    if rng.random() < campaign.smartlink_click_probability:
+        steps.append(Step(kind=StepKind.smartlink, label="smartlink_click",
+                          payload={"selector": campaign.smartlink_selector,
+                                   "url": campaign.smartlink_url}))
+        steps.append(Step(kind=StepKind.offer_dwell, label="offer_dwell",
+                          payload={"min_seconds": 20, "max_seconds": 60}))
+        est += 40
+
+    steps.append(Step(kind=StepKind.exit, label="exit", payload={}))
+
+    return JourneyPlan(campaign_id=campaign.id, profile_id=str(profile.id),
+                       steps=steps, estimated_duration_seconds=est)

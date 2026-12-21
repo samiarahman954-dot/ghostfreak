@@ -1,0 +1,33 @@
+generator:
+  total_profiles: 100
+  mobile_share: 0.80
+  desktop_share: 0.20
+  tablet_share: 0.00
+  geo_distribution:
+    US: 0.55
+    GB: 0.15
+    CA: 0.10
+    AU: 0.08
+    DE: 0.12
+  mobile_browsers:
+    chrome_android: 0.55
+    safari_ios: 0.40
+    samsung_internet: 0.05
+  desktop_browsers:
+    chrome: 0.70
+    safari: 0.15
+    edge: 0.10
+    firefox: 0.05
+  nursery_days: 7
+  max_sessions_per_day: 2
+  rest_hours_between_sessions: 8
+  retire_after_sessions: 90
+
+vault:
+  lock_ttl_seconds: 900
+
+behavior:
+  reading_wpm_range: [180, 320]
+  mouse_speed_px_sec_range: [600, 1400]
+  click_precision_sigma_range: [1.5, 6.0]
+  typing_wpm_range: [28, 65]

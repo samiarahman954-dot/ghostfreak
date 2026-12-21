@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: -apple-system, system-ui, 'Segoe UI', Roboto, sans-serif;
+}
+
+.panel {
+  @apply bg-panel border border-border rounded-xl p-5;
+}
+.btn {
+  @apply px-4 py-2 rounded-lg bg-accent text-black font-semibold
+         hover:brightness-110 transition;
+}
+.btn-ghost {
+  @apply px-4 py-2 rounded-lg border border-border hover:bg-panel transition;
+}
+.tab {
+  @apply px-4 py-2 rounded-lg text-slate-400 hover:text-slate-100 cursor-pointer;
+}
+.tab-active {
+  @apply bg-panel text-slate-100;
+}
+.input {
+  @apply bg-bg border border-border rounded-lg px-3 py-2 w-full
+         focus:outline-none focus:border-accent;
+}

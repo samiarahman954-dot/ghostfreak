@@ -1,0 +1,17 @@
+[Unit]
+Description=GhostTraffic API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ghosttraffic
+WorkingDirectory=/opt/ghosttraffic
+EnvironmentFile=/opt/ghosttraffic/.env
+ExecStart=/opt/ghosttraffic/.venv/bin/ghosttraffic api
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
