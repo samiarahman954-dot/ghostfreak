@@ -38,7 +38,10 @@ _log = logging.getLogger(__name__)
 def _safe(fn):
     """Turn any uncaught exception in a route into a 422 with a readable
     message, so the UI toast surfaces the reason instead of an opaque 500.
-    HTTPException raised deliberately by the handler is re-raised as-is."""
+    HTTPException raised deliberately by the handler is re-raised as-is.
+    Also records every caught exception into the Debug tab's ring buffer."""
+    from ghosttraffic.obs import debug as _dbg
+
     @functools.wraps(fn)
     def sync_wrapper(*a, **kw):
         try:
@@ -47,6 +50,8 @@ def _safe(fn):
             raise
         except Exception as e:
             _log.exception("route %s failed", fn.__name__)
+            _dbg.record_exception(e, source="route", kind=type(e).__name__,
+                detail={"route": fn.__name__})
             raise HTTPException(422, f"{fn.__name__}: {type(e).__name__}: {e}")
 
     @functools.wraps(fn)
@@ -57,6 +62,8 @@ def _safe(fn):
             raise
         except Exception as e:
             _log.exception("route %s failed", fn.__name__)
+            _dbg.record_exception(e, source="route", kind=type(e).__name__,
+                detail={"route": fn.__name__})
             raise HTTPException(422, f"{fn.__name__}: {type(e).__name__}: {e}")
 
     return async_wrapper if asyncio.iscoroutinefunction(fn) else sync_wrapper
@@ -77,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.10.8"}
+    return {"ok": True, "version": "0.10.9"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -395,3 +402,72 @@ def alerts_list(limit: int = 50) -> dict:
 @_safe
 def logs_snapshot(limit: int = 500) -> dict:
     return {"items": log_bus.snapshot(limit=limit)}
+
+
+# -------- Debug tab (in-app error inspector) ---------------------------
+
+class ClientErrorIn(BaseModel):
+    kind: str
+    message: str
+    stack: str | None = None
+    detail: dict = {}
+
+
+@router.get("/debug/errors")
+@_safe
+def debug_errors(limit: int = 500, level: str | None = None,
+                 source: str | None = None) -> dict:
+    from ghosttraffic.obs import debug as _dbg
+    return {"items": _dbg.snapshot(limit=limit, level=level, source=source)}
+
+
+@router.post("/debug/client-error")
+@_safe
+def debug_client_error(err: ClientErrorIn) -> dict:
+    from ghosttraffic.obs import debug as _dbg
+    rec = _dbg.record(source="client", level="error",
+                      kind=err.kind, message=err.message,
+                      detail=err.detail, stack=err.stack)
+    return {"ok": True, "id": rec["id"]}
+
+
+@router.post("/debug/clear")
+@_safe
+def debug_clear() -> dict:
+    from ghosttraffic.obs import debug as _dbg
+    return {"cleared": _dbg.clear()}
+
+
+@router.get("/debug/system")
+@_safe
+def debug_system() -> dict:
+    """One-shot snapshot of system diagnostics — Chef can screenshot this
+    tab and send it over without running any command line."""
+    import platform, sys, getpass
+    from ghosttraffic.config import settings as _s
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        ram = {"total_mb": vm.total // (1024*1024),
+               "available_mb": vm.available // (1024*1024),
+               "percent": vm.percent}
+    except Exception:
+        ram = {}
+    env_keys = [k for k in os.environ if k.startswith("GT_")
+                or k in {"ADSTERRA_API_KEY", "PACKETSTREAM_USERNAME",
+                         "IPROYAL_USERNAME", "BRIGHTDATA_USERNAME",
+                         "OXYLABS_USERNAME", "SMARTPROXY_USERNAME",
+                         "DATABASE_URL", "REDIS_URL",
+                         "PLAYWRIGHT_BROWSERS_PATH"}]
+    return {
+        "version": "0.10.9",
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "user": getpass.getuser(),
+        "cwd": os.getcwd(),
+        "gt_home": os.environ.get("GT_HOME", ""),
+        "database_url": _s.database_url,
+        "ram": ram,
+        "env_keys_set": sorted(env_keys),
+        "pool_running": bool(_pool_task and not _pool_task.done()),
+    }

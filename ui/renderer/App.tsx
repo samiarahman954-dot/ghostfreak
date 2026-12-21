@@ -5,15 +5,16 @@ import { Profiles } from './components/Profiles';
 import { Settings } from './components/Settings';
 import { Logs } from './components/Logs';
 import { Traces } from './components/Traces';
+import { Debug } from './components/Debug';
 import { ToastHost } from './toast';
 import { FirstLaunchWizard } from './components/Wizard';
-import { api } from './api';
+import { api, reportClientError } from './api';
 
-type Tab = 'dash' | 'camp' | 'prof' | 'traces' | 'logs' | 'set';
+type Tab = 'dash' | 'camp' | 'prof' | 'traces' | 'logs' | 'set' | 'debug';
 
 const LABEL: Record<Tab, string> = {
   dash: 'Dashboard', camp: 'Campaigns', prof: 'Profiles',
-  traces: 'Traces', logs: 'Logs', set: 'Settings & Guard',
+  traces: 'Traces', logs: 'Logs', set: 'Settings & Guard', debug: 'Debug',
 };
 
 const TAB_TIP: Record<Tab, string> = {
@@ -23,6 +24,7 @@ const TAB_TIP: Record<Tab, string> = {
   traces: 'Per-session timeline: what the bot did step by step. Also cohort analytics (which entry/geo combos perform best).',
   logs: 'Real-time log stream from the backend. Filter, pause, clear.',
   set: 'Proxy credentials, Adsterra API key, alert webhooks, runtime flags. Also shows guard status, proxy circuit breakers, alerts.',
+  debug: 'Live error feed. Every backend route failure, every WARNING+ log line, every UI JS error lands here with stack + one-click copy for support.',
 };
 
 export function App() {
@@ -50,6 +52,29 @@ export function App() {
     })();
   }, []);
 
+  // Global JS error hook — anything the UI itself throws (render crash,
+  // promise rejection, unhandled exception) gets posted to the backend
+  // debug buffer so it shows up in the Debug tab next to backend errors.
+  useEffect(() => {
+    const onError = (ev: ErrorEvent) => {
+      reportClientError('WindowError', ev.message || 'unknown',
+        ev.error?.stack, { filename: ev.filename, lineno: ev.lineno,
+                           colno: ev.colno, url: location.href });
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      const r = ev.reason;
+      const msg = r?.message || String(r);
+      reportClientError('UnhandledRejection', msg, r?.stack,
+        { url: location.href });
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
   return (
     <ToastHost>
       <div className="min-h-screen flex">
@@ -63,7 +88,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.10.8</div>
+          <div className="text-xs text-slate-500 mt-6">v0.10.9</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {tab === 'dash' && <Dashboard />}
@@ -72,6 +97,7 @@ export function App() {
           {tab === 'traces' && <Traces />}
           {tab === 'logs' && <Logs />}
           {tab === 'set' && <Settings />}
+          {tab === 'debug' && <Debug />}
         </main>
       </div>
       {wizardChecked && wizardOpen && (

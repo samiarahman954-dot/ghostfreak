@@ -66,16 +66,33 @@ def _ensure_playwright_chromium() -> None:
 async def _lifespan(_: FastAPI):
     # Order matters: token first (so Electron's preload sees it the moment
     # the port opens), then DB schema, then optional chromium install.
+    # Install the debug log handler ASAP so even init-time warnings reach
+    # the Debug tab.
+    try:
+        from ghosttraffic.obs.debug import install_log_handler
+        install_log_handler()
+    except Exception:
+        pass
     try:
         api_token()
     except Exception as e:
         log.warning("api_token init failed: %r", e)
-    Base.metadata.create_all(get_engine())
+    try:
+        Base.metadata.create_all(get_engine())
+    except Exception as e:
+        log.exception("DB schema create failed")
+        try:
+            from ghosttraffic.obs import debug as _dbg
+            _dbg.record_exception(e, source="backend",
+                kind="db_schema_create_failed",
+                detail={"url": "set via DATABASE_URL env"})
+        except Exception:
+            pass
     _ensure_playwright_chromium()
     yield
 
 
-app = FastAPI(title="GhostTraffic API", version="0.10.3", lifespan=_lifespan)
+app = FastAPI(title="GhostTraffic API", version="0.10.5", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

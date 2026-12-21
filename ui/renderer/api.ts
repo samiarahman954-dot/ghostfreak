@@ -87,4 +87,25 @@ export const api = {
   postbackUrl: (campaignId: string, host?: string) =>
     j<{ url: string }>('/settings/postback-url/' + encodeURIComponent(campaignId) +
                        (host ? ('?host=' + encodeURIComponent(host)) : '')),
+  // Debug feed — v0.10.8
+  debugErrors: (level?: string, source?: string) => {
+    const q = new URLSearchParams();
+    q.set('limit', '500');
+    if (level) q.set('level', level);
+    if (source) q.set('source', source);
+    return j<any>('/debug/errors?' + q.toString());
+  },
+  debugSystem: () => j<any>('/debug/system'),
+  debugClear: () => j<any>('/debug/clear', { method: 'POST' }),
+  debugClientError: (body: any) =>
+    j<any>('/debug/client-error', { method: 'POST', body: JSON.stringify(body) }),
 };
+
+// Fire-and-forget: push a UI-side JS error to the backend debug buffer.
+// Used by window.onerror + unhandledrejection handlers in main.tsx.
+export function reportClientError(kind: string, message: string, stack?: string,
+                                  detail?: any) {
+  try {
+    api.debugClientError({ kind, message, stack, detail }).catch(() => {});
+  } catch { /* can't do anything if the fetch itself throws */ }
+}
