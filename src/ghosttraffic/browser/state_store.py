@@ -7,9 +7,20 @@ import os
 from pathlib import Path
 
 
+def _default_state_root() -> Path:
+    # Frozen build CWD is Program Files (read-only); default to the user
+    # home like the other stores do.
+    for candidate in (os.environ.get("GT_HOME"),
+                      os.environ.get("GT_DATA_HOME"),
+                      str(Path.home() / ".ghosttraffic")):
+        if candidate:
+            return Path(candidate) / "state"
+    return Path("./.data/state")
+
+
 class StateStore:
-    def __init__(self, root: str | Path = "./.data/state", key: str | None = None) -> None:
-        self.root = Path(root)
+    def __init__(self, root: str | Path | None = None, key: str | None = None) -> None:
+        self.root = Path(root) if root else _default_state_root()
         self.root.mkdir(parents=True, exist_ok=True)
         k = key or os.environ.get("GT_STATE_KEY") or "gt-dev-key"
         self._xor_key = hashlib.sha256(k.encode()).digest()

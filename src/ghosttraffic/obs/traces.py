@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -11,7 +12,17 @@ log = logging.getLogger(__name__)
 
 
 def trace_root() -> Path:
-    root = Path("./.data/traces")
+    # Same rationale as CampaignStore: the frozen build's CWD is Program
+    # Files, which is read-only for non-admin users. Fall back to the user
+    # data dir so trace writes succeed on a default install.
+    for candidate in (os.environ.get("GT_HOME"),
+                      os.environ.get("GT_DATA_HOME"),
+                      str(Path.home() / ".ghosttraffic")):
+        if candidate:
+            root = Path(candidate) / "traces"
+            break
+    else:
+        root = Path("./.data/traces")
     root.mkdir(parents=True, exist_ok=True)
     return root
 

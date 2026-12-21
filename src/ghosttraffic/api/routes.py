@@ -45,7 +45,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.10.2"}
+    return {"ok": True, "version": "0.10.3"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -258,7 +258,8 @@ def traces_list(limit: int = 50, campaign_id: str | None = None) -> dict:
 
 @router.get("/traces/{session_id}/artifacts")
 def trace_artifacts(session_id: str) -> dict:
-    root = Path("./.data/traces") / session_id
+    from ghosttraffic.obs.traces import trace_root
+    root = trace_root() / session_id
     if not root.exists():
         raise HTTPException(404, "no such trace dir")
     files = sorted(root.iterdir())
