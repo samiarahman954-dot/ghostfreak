@@ -39,6 +39,14 @@ def _set_defaults() -> None:
     if migrations.exists():
         os.environ.setdefault("GT_MIGRATIONS_DIR", str(migrations))
 
+    # Localhost token bypass — the preload reads ~/.ghosttraffic/api_token
+    # the moment Electron opens; the backend writes it a beat later while
+    # it's still binding its port. In the frozen build this race showed up
+    # as a wall of "bad or missing token" 401 toasts on first launch. The
+    # fix is safe because uvicorn only binds 127.0.0.1 here, so the socket
+    # is unreachable from off-host even without the token.
+    os.environ.setdefault("GT_SKIP_TOKEN_FOR_LOCALHOST", "1")
+
     # Bundled Playwright chromium: electron-builder copies it into
     # resources/backend/ms-playwright/ (one level above _MEIPASS in a
     # PyInstaller onedir layout, since _MEIPASS = resources/backend/_internal).

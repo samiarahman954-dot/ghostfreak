@@ -75,7 +75,7 @@ async def _lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="GhostTraffic API", version="0.10.0", lifespan=_lifespan)
+app = FastAPI(title="GhostTraffic API", version="0.10.1", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
