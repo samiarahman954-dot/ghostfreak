@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useToast, runAction } from '../toast';
 
 export function Dashboard() {
+  const { push } = useToast();
   const [stats, setStats] = useState<any>({ sessions: 0, impressions: 0,
     smartlink_clicks: 0, revenue_estimate: 0 });
   const [sched, setSched] = useState<any>({ running: false, queue: {} });
   const [concurrency, setConcurrency] = useState(3);
 
   async function refresh() {
-    try {
-      setStats(await api.statsToday());
-      setSched(await api.schedStatus());
-    } catch (_) {}
+    // Background polling — silent on success, but a real failure still surfaces
+    // so a frozen Dashboard is never silent.
+    const s = await runAction(push, 'Load stats',
+                               () => api.statsToday(), { silent: true });
+    const q = await runAction(push, 'Load scheduler status',
+                               () => api.schedStatus(), { silent: true });
+    if (s) setStats(s);
+    if (q) setSched(q);
   }
 
   useEffect(() => {
@@ -27,12 +33,20 @@ export function Dashboard() {
         <div className="flex gap-2">
           {!sched.running ? (
             <button className="btn"
-              onClick={async () => { await api.schedStart(concurrency); refresh(); }}>
+              onClick={async () => {
+                const r = await runAction(push, `Start scheduler (concurrency=${concurrency})`,
+                                           () => api.schedStart(concurrency));
+                if (r) refresh();
+              }}>
               Start
             </button>
           ) : (
             <button className="btn-ghost"
-              onClick={async () => { await api.schedStop(); refresh(); }}>
+              onClick={async () => {
+                const r = await runAction(push, 'Stop scheduler',
+                                           () => api.schedStop());
+                if (r) refresh();
+              }}>
               Stop
             </button>
           )}

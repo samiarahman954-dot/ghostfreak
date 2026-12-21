@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useToast, runAction } from '../toast';
 
 export function Traces() {
+  const { push } = useToast();
   const [items, setItems] = useState<any[]>([]);
   const [selected, setSelected] = useState<any | null>(null);
   const [artifacts, setArtifacts] = useState<string[]>([]);
@@ -9,12 +11,12 @@ export function Traces() {
   const [filter, setFilter] = useState('');
 
   async function refresh() {
-    const r = await api.traces();
-    setItems(r.items || []);
-    try {
-      const c = await api.statsCohorts();
-      setCohorts(c.items || []);
-    } catch (_) {}
+    const r = await runAction(push, 'Load traces',
+                               () => api.traces(), { silent: true });
+    if (r) setItems(r.items || []);
+    const c = await runAction(push, 'Load cohorts',
+                               () => api.statsCohorts(), { silent: true });
+    if (c) setCohorts(c.items || []);
   }
 
   useEffect(() => { refresh(); }, []);

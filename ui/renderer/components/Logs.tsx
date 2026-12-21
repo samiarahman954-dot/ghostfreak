@@ -21,21 +21,28 @@ export function Logs() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // seed with recent snapshot
-    api.logsSnapshot().then(r => setRows(r.items || [])).catch(() => {});
-    // open stream
-    const ws = new WebSocket(wsUrl('/ws/logs'));
-    wsRef.current = ws;
-    ws.onmessage = (evt) => {
-      if (paused) return;
-      const rec: LogRec = JSON.parse(evt.data);
-      setRows(prev => {
-        const next = [...prev, rec];
-        return next.length > 1500 ? next.slice(-1500) : next;
-      });
-    };
-    ws.onerror = () => { /* server drops on auth fail; ignore */ };
-    return () => { ws.close(); };
+    let ws: WebSocket | null = null;
+    let cancelled = false;
+    (async () => {
+      try { setRows((await api.logsSnapshot()).items || []); } catch {}
+      // wsUrl is async since v0.9.0 (resolves live port via preload IPC).
+      const url = await wsUrl('/ws/logs');
+      if (cancelled) return;
+      ws = new WebSocket(url);
+      wsRef.current = ws;
+      ws.onmessage = (evt) => {
+        if (paused) return;
+        try {
+          const rec: LogRec = JSON.parse(evt.data);
+          setRows(prev => {
+            const next = [...prev, rec];
+            return next.length > 1500 ? next.slice(-1500) : next;
+          });
+        } catch {}
+      };
+      ws.onerror = () => { /* server drops on auth fail; ignore */ };
+    })();
+    return () => { cancelled = true; try { ws?.close(); } catch {} };
   }, [paused]);
 
   useEffect(() => {

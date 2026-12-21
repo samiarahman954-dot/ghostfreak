@@ -1,0 +1,189 @@
+"""Settings endpoints — read + write the user-scope .env file.
+
+Credentials file lives at ~/.ghosttraffic/.env — that path works on any OS
+(the home dir is writable; Program Files is not) and uvicorn/dotenv both
+read it on backend start if GT_CONFIG_PATH points there, which
+backend_entry.py does in the frozen build.
+
+GET /settings returns a mask-safe snapshot: non-secret flags are plain,
+secret fields show either empty string (unset) or '***' (set), never the
+real value. POST /settings takes any subset of known fields and rewrites
+the .env file atomically; it also sets os.environ so the running process
+picks up the change without a restart for anything that re-reads the env
+each call (Adsterra API key, alert webhooks, RAM mode)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from ghosttraffic.security.auth import require_token
+
+
+settings_router = APIRouter(prefix="/settings", tags=["settings"],
+                             dependencies=[Depends(require_token)])
+
+
+# Every field the Settings UI can read/write. Secrets are masked in GET.
+# Order here is the order they appear in the generated .env file.
+_SECRET_KEYS = {
+    "PACKETSTREAM_PASSWORD", "IPROYAL_PASSWORD", "BRIGHTDATA_PASSWORD",
+    "OXYLABS_PASSWORD", "SMARTPROXY_PASSWORD",
+    "ADSTERRA_API_KEY", "GT_API_TOKEN", "GT_SECRET_KEY",
+    "GT_POSTBACK_SECRET", "GT_STATE_KEY",
+    "SLACK_ALERT_WEBHOOK_URL", "DISCORD_ALERT_WEBHOOK_URL",
+    "TELEGRAM_BOT_TOKEN", "ALERT_WEBHOOK_URL",
+}
+
+_KNOWN_KEYS = [
+    # Proxy
+    "PACKETSTREAM_USERNAME", "PACKETSTREAM_PASSWORD",
+    "IPROYAL_USERNAME", "IPROYAL_PASSWORD",
+    "BRIGHTDATA_USERNAME", "BRIGHTDATA_PASSWORD",
+    "OXYLABS_USERNAME", "OXYLABS_PASSWORD",
+    "SMARTPROXY_USERNAME", "SMARTPROXY_PASSWORD",
+    # Adsterra
+    "ADSTERRA_API_KEY",
+    # Alerts
+    "SLACK_ALERT_WEBHOOK_URL", "DISCORD_ALERT_WEBHOOK_URL",
+    "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+    "ALERT_WEBHOOK_URL",
+    # Postback
+    "GT_POSTBACK_SECRET",
+    # Runtime flags (non-secret)
+    "GT_RAM_MODE", "GT_RESOURCE_BLOCK_MODE",
+    "GT_CURL_IMPERSONATE_FLAVOR",
+]
+
+
+def _env_path() -> Path:
+    override = os.environ.get("GT_ENV_FILE")
+    if override:
+        return Path(override)
+    return Path.home() / ".ghosttraffic" / ".env"
+
+
+def _read_env() -> dict[str, str]:
+    p = _env_path()
+    if not p.exists():
+        return {}
+    out: dict[str, str] = {}
+    for raw in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip()
+        v = v.strip()
+        if v.startswith(("'", '"')) and v.endswith(v[0]) and len(v) >= 2:
+            v = v[1:-1]
+        out[k] = v
+    return out
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Write to sibling tmp file then os.replace — atomic on POSIX and Windows.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                      dir=path.parent, delete=False,
+                                      prefix=".env.", suffix=".tmp") as tf:
+        tf.write(content)
+        tmp = Path(tf.name)
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass  # Windows ignores
+    os.replace(tmp, path)
+
+
+def _mask(k: str, v: str) -> str:
+    if not v:
+        return ""
+    if k in _SECRET_KEYS:
+        return "***"
+    return v
+
+
+@settings_router.get("")
+def get_settings() -> dict:
+    env = _read_env()
+    live = {k: env.get(k, os.environ.get(k, "")) for k in _KNOWN_KEYS}
+    return {
+        "path": str(_env_path()),
+        "env_file_exists": _env_path().exists(),
+        "values": {k: _mask(k, live[k]) for k in _KNOWN_KEYS},
+        "secret_keys": sorted(_SECRET_KEYS),
+    }
+
+
+class SettingsUpdate(BaseModel):
+    # Every field is optional; only passed keys are updated.
+    # '***' sent back untouched means "don't change this one" (UI echo of mask).
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+@settings_router.post("")
+def post_settings(upd: SettingsUpdate) -> dict:
+    existing = _read_env()
+    for k, v in upd.values.items():
+        if k not in _KNOWN_KEYS:
+            # Reject unknown — prevents writing arbitrary env from UI.
+            raise HTTPException(status_code=400, detail=f"unknown key: {k}")
+        if v == "***":
+            # UI echoed back the mask — keep the existing value untouched.
+            continue
+        if v == "":
+            existing.pop(k, None)
+            os.environ.pop(k, None)
+        else:
+            existing[k] = v
+            os.environ[k] = v
+
+    # Keep file ordered: KNOWN_KEYS first in canonical order, then any
+    # extras we didn't write (so hand-added keys survive).
+    lines = [
+        "# GhostTraffic configuration — edited from Settings tab.",
+        "# Secrets live here; do not share this file.",
+        "",
+    ]
+    for k in _KNOWN_KEYS:
+        if k in existing:
+            v = existing[k]
+            # Quote if value has whitespace, #, or quote chars.
+            if any(ch in v for ch in (" ", "\t", "#", '"', "'")):
+                v = '"' + v.replace('"', '\\"') + '"'
+            lines.append(f"{k}={v}")
+    extras = [k for k in existing if k not in _KNOWN_KEYS]
+    if extras:
+        lines.extend(["", "# Extra keys (hand-added, preserved):"])
+        for k in extras:
+            v = existing[k]
+            if any(ch in v for ch in (" ", "\t", "#", '"', "'")):
+                v = '"' + v.replace('"', '\\"') + '"'
+            lines.append(f"{k}={v}")
+    lines.append("")
+    _atomic_write(_env_path(), "\n".join(lines))
+    return {"ok": True, "path": str(_env_path()),
+            "written_keys": [k for k in upd.values if k != "***"]}
+
+
+@settings_router.get("/postback-url/{campaign_id}")
+def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:
+    """Build the Adsterra S2S URL for a campaign — no CLI needed."""
+    import hmac
+    import hashlib
+    secret = os.environ.get("GT_POSTBACK_SECRET", "")
+    base = f"{host.rstrip('/')}/postback/{campaign_id}"
+    qs = "clickid={subid}&revenue={revenue}&status={status}&geo={geo}"
+    if secret:
+        # Adsterra-side sig uses the campaign_id as the signable payload.
+        sig = hmac.new(secret.encode(), campaign_id.encode(),
+                       hashlib.sha256).hexdigest()[:16]
+        qs += f"&sig={sig}"
+    return {"url": f"{base}?{qs}"}

@@ -80,4 +80,11 @@ export const api = {
     j<any>('/traces' + (campaignId ? `?campaign_id=${campaignId}` : '')),
   traceArtifacts: (sessionId: string) =>
     j<any>(`/traces/${sessionId}/artifacts`),
+  // Settings — v0.10.0
+  getSettings: () => j<any>('/settings'),
+  saveSettings: (values: Record<string, string>) =>
+    j<any>('/settings', { method: 'POST', body: JSON.stringify({ values }) }),
+  postbackUrl: (campaignId: string, host?: string) =>
+    j<{ url: string }>('/settings/postback-url/' + encodeURIComponent(campaignId) +
+                       (host ? ('?host=' + encodeURIComponent(host)) : '')),
 };

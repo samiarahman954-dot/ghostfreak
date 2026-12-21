@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useToast, runAction } from '../toast';
 
 export function Campaigns() {
+  const { push } = useToast();
   const [items, setItems] = useState<any[]>([]);
   const [form, setForm] = useState<any>({
     id: '', name: '', target_url: '',
@@ -20,7 +22,9 @@ export function Campaigns() {
   const [sessions, setSessions] = useState<Record<string, number>>({});
 
   async function refresh() {
-    setItems((await api.campaigns()).items);
+    const r = await runAction(push, 'Load campaigns',
+                               () => api.campaigns(), { silent: true });
+    if (r) setItems(r.items);
   }
   useEffect(() => { refresh(); }, []);
 
@@ -32,34 +36,51 @@ export function Campaigns() {
   }
 
   async function save() {
-    await api.campaignCreate({
-      id: form.id,
-      name: form.name,
-      target_url: form.target_url,
-      target_urls_extra: splitList(form.target_urls_extra),
-      smartlink_selector: form.smartlink_selector || null,
-      smartlink_url: form.smartlink_url || null,
-      target_keywords: splitList(form.target_keywords),
-      adsterra_placement_ids: splitList(form.adsterra_placement_ids),
-      target_dwell_seconds_min: +form.target_dwell_seconds_min,
-      target_dwell_seconds_max: +form.target_dwell_seconds_max,
-      smartlink_click_probability: +form.smartlink_click_probability,
-      daily_session_cap: form.daily_session_cap
-        ? +form.daily_session_cap : null,
-      daily_revenue_cap: form.daily_revenue_cap
-        ? +form.daily_revenue_cap : null,
-      view_only_mode: !!form.view_only_mode,
-      referrer_chain_depth: +form.referrer_chain_depth,
-      tab_switch_probability: +form.tab_switch_probability,
-      revisit_schedule_days: intList(form.revisit_schedule_days),
-    });
-    refresh();
+    if (!form.id || !form.target_url) {
+      push('err', 'ID and Target URL are required');
+      return;
+    }
+    const r = await runAction(push, `Save campaign "${form.id}"`, () =>
+      api.campaignCreate({
+        id: form.id, name: form.name || form.id, target_url: form.target_url,
+        target_urls_extra: splitList(form.target_urls_extra),
+        smartlink_selector: form.smartlink_selector || null,
+        smartlink_url: form.smartlink_url || null,
+        target_keywords: splitList(form.target_keywords),
+        adsterra_placement_ids: splitList(form.adsterra_placement_ids),
+        target_dwell_seconds_min: +form.target_dwell_seconds_min,
+        target_dwell_seconds_max: +form.target_dwell_seconds_max,
+        smartlink_click_probability: +form.smartlink_click_probability,
+        daily_session_cap: form.daily_session_cap ? +form.daily_session_cap : null,
+        daily_revenue_cap: form.daily_revenue_cap ? +form.daily_revenue_cap : null,
+        view_only_mode: !!form.view_only_mode,
+        referrer_chain_depth: +form.referrer_chain_depth,
+        tab_switch_probability: +form.tab_switch_probability,
+        revisit_schedule_days: intList(form.revisit_schedule_days),
+      })
+    );
+    if (r) refresh();
   }
 
   async function plan(id: string) {
     const n = sessions[id] || 200;
-    const r = await api.planDay(id, n);
-    alert(`enqueued ${r.enqueued} jobs`);
+    const r = await runAction(push, `Plan day: ${id} × ${n}`,
+                               () => api.planDay(id, n));
+    if (r) push('ok', `Enqueued ${r.enqueued ?? n} jobs for ${id}`);
+  }
+
+  async function copyPostback(cid: string) {
+    const r = await runAction(push, 'Build postback URL',
+                               () => api.postbackUrl(cid), { silent: true });
+    if (r?.url) {
+      try {
+        await navigator.clipboard.writeText(r.url);
+        push('ok', 'Postback URL copied — paste into Adsterra offer settings');
+      } catch {
+        // Clipboard can fail in locked-down environments; fall back to toast.
+        push('info', r.url);
+      }
+    }
   }
 
   return (
@@ -155,8 +176,15 @@ export function Campaigns() {
                   <button className="btn-ghost" onClick={() => plan(c.id)}>
                     Plan day
                   </button>
+                  <button className="btn-ghost" onClick={() => copyPostback(c.id)}>
+                    Copy postback
+                  </button>
                   <button className="btn-ghost"
-                    onClick={async () => { await api.campaignDelete(c.id); refresh(); }}>
+                    onClick={async () => {
+                      const ok = await runAction(push, `Delete ${c.id}`,
+                        () => api.campaignDelete(c.id));
+                      if (ok) refresh();
+                    }}>
                     Delete
                   </button>
                 </td>

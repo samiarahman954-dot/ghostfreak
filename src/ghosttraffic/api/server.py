@@ -75,7 +75,7 @@ async def _lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="GhostTraffic API", version="0.9.0", lifespan=_lifespan)
+app = FastAPI(title="GhostTraffic API", version="0.10.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -87,6 +87,9 @@ app.include_router(router)
 # Postback receiver is deliberately mounted at the root (no auth token) so
 # Adsterra can hit /postback/<cid> directly; integrity is enforced by HMAC sig.
 app.include_router(postback_router)
+
+from ghosttraffic.api.settings_routes import settings_router
+app.include_router(settings_router)
 
 
 @app.get("/metrics", response_class=PlainTextResponse)
