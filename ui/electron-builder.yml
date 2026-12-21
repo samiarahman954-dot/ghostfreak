@@ -13,9 +13,10 @@ files:
   - package.json
 
 extraResources:
-  # PyInstaller produces `dist-backend/ghosttraffic-backend/` — flatten one
-  # level so the exe sits at resources/backend/ghosttraffic-backend.exe
-  - from: ../dist-backend/ghosttraffic-backend
+  # PyInstaller's COLLECT output is staged flat at ../dist-backend/ by the
+  # Windows build step (PowerShell's Copy-Item -Recurse src dst when dst
+  # doesn't exist drops the src CONTENTS at dst/, not at dst/src/).
+  - from: ../dist-backend
     to: backend
     filter: ["**/*"]
 
