@@ -68,7 +68,14 @@ async def click_first_matching_link(page: Page, selector: str,
     for i, link in enumerate(links[:max_scan]):
         try:
             href = await link.get_attribute("href")
-            if href and hostname in urlparse(href).hostname or "":
+            if not href:
+                continue
+            # Precedence matters: `urlparse(x).hostname` is None for malformed
+            # URLs, and `str in None` raises TypeError. The old form
+            # `href and hostname in urlparse(href).hostname or ""` bound as
+            # `(href and (hostname in None)) or ""` and threw silently.
+            host = urlparse(href).hostname or ""
+            if hostname and hostname in host:
                 target_hits.append(i)
         except Exception:
             continue

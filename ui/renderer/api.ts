@@ -1,19 +1,49 @@
-const BASE = (window as any).gt?.apiBase || 'http://127.0.0.1:8787';
-const TOKEN = (window as any).gt?.apiToken || '';
+// Backend address resolver. The preload exposes two shapes:
+//   gt.apiBase       — the default 127.0.0.1:8787
+//   gt.apiBaseAsync  — async, reads live port from main (backend may have
+//                      fallen back to 8788/8789 if 8787 was busy)
+// We resolve once lazily then cache, so every subsequent fetch is sync-fast.
+
+const win = (window as any);
+let _base: string | null = null;
+let _basePromise: Promise<string> | null = null;
+const TOKEN = win.gt?.apiToken || '';
+
+async function resolveBase(): Promise<string> {
+  if (_base) return _base;
+  if (_basePromise) return _basePromise;
+  _basePromise = (async () => {
+    try {
+      if (typeof win.gt?.apiBaseAsync === 'function') {
+        _base = await win.gt.apiBaseAsync();
+        return _base!;
+      }
+    } catch { /* fall through */ }
+    _base = win.gt?.apiBase || 'http://127.0.0.1:8787';
+    return _base!;
+  })();
+  return _basePromise;
+}
 
 async function j<T>(path: string, init?: RequestInit): Promise<T> {
+  const base = await resolveBase();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (TOKEN) headers['X-GT-Token'] = TOKEN;
-  const r = await fetch(BASE + path, { headers, ...init });
+  const tok = (typeof win.gt?.rereadToken === 'function')
+      ? (win.gt.rereadToken() || TOKEN) : TOKEN;
+  if (tok) headers['X-GT-Token'] = tok;
+  const r = await fetch(base + path, { headers, ...init });
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
   return r.json();
 }
 
-export function wsUrl(path: string): string {
-  const u = new URL(BASE);
+export async function wsUrl(path: string): Promise<string> {
+  const base = await resolveBase();
+  const u = new URL(base);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   u.pathname = path;
-  if (TOKEN) u.searchParams.set('token', TOKEN);
+  const tok = (typeof win.gt?.rereadToken === 'function')
+      ? (win.gt.rereadToken() || TOKEN) : TOKEN;
+  if (tok) u.searchParams.set('token', tok);
   return u.toString();
 }
 

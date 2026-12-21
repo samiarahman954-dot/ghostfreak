@@ -15,8 +15,9 @@ def score_profiles(count: int = 3, headed: bool = False) -> list[dict[str, Any]]
     mismatched UA vs. chromium build)."""
     from playwright.sync_api import sync_playwright
 
+    from ghosttraffic.browser.fingerprint import derive
     from ghosttraffic.browser.launcher import context_options, launch_options
-    from ghosttraffic.browser.stealth import compose_init_script
+    from ghosttraffic.browser.stealth import build_init_script
     from ghosttraffic.profiles.generator import ProfileGenerator
 
     gen = ProfileGenerator(seed=int(time.time()))
@@ -31,7 +32,11 @@ def score_profiles(count: int = 3, headed: bool = False) -> list[dict[str, Any]]
             browser = p.chromium.launch(**opts)
             try:
                 ctx = browser.new_context(**context_options(bp, lease=None))
-                ctx.add_init_script(compose_init_script(bp))
+                # stealth.build_init_script takes a Profile-shaped object +
+                # a Fingerprint — BlueprintProfile satisfies the duck-typed
+                # attribute set that both functions read.
+                fp = derive(bp)
+                ctx.add_init_script(build_init_script(bp, fp))
                 page = ctx.new_page()
                 page.goto("https://abrahamjuliot.github.io/creepjs/",
                           wait_until="networkidle", timeout=60_000)
