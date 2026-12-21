@@ -1,8 +1,11 @@
 """Entry point for the bundled backend exe. Keeps startup minimal — the real
-lifespan logic lives in ghosttraffic.api.server (DB init, playwright warmup)."""
+lifespan logic (DB schema, api_token write, chromium install) runs in
+ghosttraffic.api.server._lifespan after uvicorn binds the port."""
 from __future__ import annotations
 
+import logging
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -18,32 +21,90 @@ def _bundled_data_dir() -> Path:
 
 def _set_defaults() -> None:
     data_root = _bundled_data_dir()
-    # User home for state — same path chef used before the exe build
     gt_home = Path(os.environ.get("GT_HOME",
                                    str(Path.home() / ".ghosttraffic")))
     gt_home.mkdir(parents=True, exist_ok=True)
 
-    # DB in user home by default so Program Files stays read-only-safe
+    # DB in user home — Program Files is read-only for non-admin users.
     os.environ.setdefault("DATABASE_URL",
                            f"sqlite:///{gt_home / 'ghosttraffic.db'}")
-    # Config file bundled alongside the exe
+    # Config file bundled next to the exe
     cfg = data_root / "config" / "default.yaml"
     if cfg.exists():
         os.environ.setdefault("GT_CONFIG_PATH", str(cfg))
-    # Alembic baseline
     os.environ.setdefault("GT_DATA_DIR", str(data_root))
+
+    # Alembic baseline (if ever invoked) — point at bundled migrations.
+    migrations = data_root / "ghosttraffic" / "db" / "migrations"
+    if migrations.exists():
+        os.environ.setdefault("GT_MIGRATIONS_DIR", str(migrations))
+
+    # Bundled Playwright chromium: electron-builder copies it into
+    # resources/backend/ms-playwright/ (one level above _MEIPASS in a
+    # PyInstaller onedir layout, since _MEIPASS = resources/backend/_internal).
+    # Check both places.
+    candidates = [
+        Path(sys.executable).resolve().parent / "ms-playwright",
+        data_root / "ms-playwright",
+    ]
+    for c in candidates:
+        if c.is_dir() and any(c.glob("chromium-*")):
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(c))
+            os.environ.setdefault("GT_PLAYWRIGHT_BUNDLED", "1")
+            break
+
+
+def _pick_port(preferred: int) -> int:
+    """Try the preferred port; if busy, fall back to an OS-assigned free port.
+    Keeps the backend starting even when another app squats on 8787."""
+    for p in (preferred, preferred + 1, preferred + 2, 0):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", p))
+                actual = s.getsockname()[1]
+                return actual
+        except OSError:
+            continue
+    return preferred  # give up, let uvicorn surface the real error
+
+
+def _write_port_file(port: int) -> None:
+    """Drop a sidecar file Electron can read if 8787 was taken. One line,
+    just the port number, so backend.js can retry with the correct port."""
+    try:
+        gt_home = Path(os.environ.get("GT_HOME",
+                                       str(Path.home() / ".ghosttraffic")))
+        gt_home.mkdir(parents=True, exist_ok=True)
+        (gt_home / "port").write_text(str(port))
+    except Exception:
+        pass
 
 
 def main() -> None:
     _set_defaults()
+    logging.basicConfig(
+        level=os.environ.get("GT_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    try:
+        preferred = int(os.environ.get("GT_API_PORT", "8787"))
+    except ValueError:
+        preferred = 8787
+    port = _pick_port(preferred)
+    _write_port_file(port)
+
+    # Pass the app OBJECT (not a string import path) — PyInstaller's import
+    # machinery is already satisfied by the hiddenimports in backend.spec,
+    # but the string form triggers an additional lookup that occasionally
+    # misfires in frozen builds.
+    from ghosttraffic.api.server import app
     import uvicorn
-    port = int(os.environ.get("GT_API_PORT", "8787"))
     uvicorn.run(
-        "ghosttraffic.api.server:app",
+        app,
         host="127.0.0.1",
         port=port,
         log_level=os.environ.get("GT_LOG_LEVEL", "info").lower(),
-        workers=1,
     )
 
 

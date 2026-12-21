@@ -1,6 +1,6 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('path');
-const { spawnBackend, stopBackend } = require('./backend');
+const { spawnBackend, stopBackend, recentLogs, port } = require('./backend');
 
 let win = null;
 
@@ -33,10 +33,29 @@ async function createWindow() {
   }
 }
 
-app.whenReady().then(async () => {
-  await spawnBackend();
+// IPC: Renderer asks the main process for the live backend port and the
+// recent log ring. Preload exposes both via contextBridge.
+ipcMain.handle('gt:port', () => port());
+ipcMain.handle('gt:logs', () => recentLogs().join(''));
+
+async function startup() {
+  try {
+    await spawnBackend();
+  } catch (e) {
+    // Backend failed to come up — show a readable error, let chef copy it.
+    dialog.showErrorBox(
+      'GhostTraffic backend failed to start',
+      String(e && e.message || e) + '\n\n' +
+      'Recent backend log:\n' +
+      recentLogs().slice(-20).join('')
+    );
+    app.quit();
+    return;
+  }
   await createWindow();
-});
+}
+
+app.whenReady().then(startup);
 
 app.on('window-all-closed', async () => {
   await stopBackend();
@@ -45,4 +64,8 @@ app.on('window-all-closed', async () => {
 
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+
+app.on('before-quit', async () => {
+  await stopBackend();
 });

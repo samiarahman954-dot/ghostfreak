@@ -65,11 +65,14 @@ sys.path.insert(0, str(src_dir))
 hiddenimports += collect_submodules("ghosttraffic")
 
 # Ship the YAML config next to the exe so the backend can read defaults.
+# Also include env.py and script.py.mako templates that alembic imports by path.
 datas += [
     (str(project_root / "config" / "default.yaml"), "config"),
     (str(project_root / "alembic.ini"), "."),
     (str(src_dir / "ghosttraffic" / "db" / "migrations"),
      "ghosttraffic/db/migrations"),
+    (str(src_dir / "ghosttraffic" / "db" / "migrations"),
+     "db/migrations"),
 ]
 
 # Entry point: run uvicorn against our FastAPI app.

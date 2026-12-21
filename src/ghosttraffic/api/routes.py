@@ -45,7 +45,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.7.0"}
+    return {"ok": True, "version": "0.8.0"}
 
 
 class ProfileGenRequest(BaseModel):

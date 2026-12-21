@@ -19,6 +19,7 @@ from ghosttraffic.db.session import get_engine
 from ghosttraffic.obs.logs import install_handler, log_bus
 from ghosttraffic.obs.metrics_prom import prom
 from ghosttraffic.postback import postback_router
+from ghosttraffic.security.auth import api_token
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO,
@@ -27,28 +28,54 @@ install_handler()
 
 
 def _ensure_playwright_chromium() -> None:
+    """Install Playwright's chromium if it's missing. Multiple strategies, in
+    order of preference:
+      1. Bundled: when GT_PLAYWRIGHT_BUNDLED=1 (set by backend_entry.py for
+         PyInstaller builds), skip entirely — chromium ships inside the installer.
+      2. Normal python: shell out to `python -m playwright install chromium`.
+      3. Frozen (PyInstaller): invoke playwright's node driver directly,
+         which IS bundled by our spec. Never uses sys.executable, which in a
+         frozen build is the backend exe and can't take -m."""
     marker = Path.home() / ".ghosttraffic" / ".pw_installed"
+    if os.environ.get("GT_PLAYWRIGHT_BUNDLED") == "1":
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("bundled")
+        return
     if marker.exists():
         return
     marker.parent.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(
-            [sys.executable, "-m", "playwright", "install", "chromium"],
-            check=True,
-        )
+        if getattr(sys, "frozen", False):
+            # Frozen: use the node driver directly.
+            from playwright._impl._driver import compute_driver_executable  # type: ignore
+            driver_exe, driver_cli = compute_driver_executable()
+            subprocess.run([str(driver_exe), str(driver_cli),
+                            "install", "chromium"], check=True, timeout=600)
+        else:
+            subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                check=True, timeout=600,
+            )
         marker.write_text("ok")
     except Exception as e:
-        log.warning("playwright install failed: %r", e)
+        log.warning("playwright install failed: %r (sessions will error until "
+                    "a chromium is installed manually)", e)
 
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
+    # Order matters: token first (so Electron's preload sees it the moment
+    # the port opens), then DB schema, then optional chromium install.
+    try:
+        api_token()
+    except Exception as e:
+        log.warning("api_token init failed: %r", e)
     Base.metadata.create_all(get_engine())
     _ensure_playwright_chromium()
     yield
 
 
-app = FastAPI(title="GhostTraffic API", version="0.7.0", lifespan=_lifespan)
+app = FastAPI(title="GhostTraffic API", version="0.8.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

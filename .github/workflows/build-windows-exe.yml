@@ -53,6 +53,24 @@ jobs:
           if (Test-Path dist-backend) { Remove-Item -Recurse -Force dist-backend }
           Copy-Item -Recurse build\dist\ghosttraffic-backend dist-backend
 
+      - name: Stage Playwright Chromium into installer
+        shell: pwsh
+        # Bundle chromium inside the installer so first launch doesn't
+        # require an internet trip through the user's firewall/AV.
+        run: |
+          $pw = Join-Path $env:LOCALAPPDATA 'ms-playwright'
+          if (-not (Test-Path $pw)) {
+              Write-Error "ms-playwright cache missing after install step"
+              exit 1
+          }
+          $dst = Join-Path (Get-Location) 'dist-backend\ms-playwright'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          # Copy ONLY the chromium-* folder; leave ffmpeg/webkit/firefox out.
+          Get-ChildItem $pw -Directory -Filter 'chromium-*' | ForEach-Object {
+              Copy-Item -Recurse -Force $_.FullName $dst
+          }
+          Get-ChildItem $dst | Format-Table Name, Length
+
       - name: npm install (ui)
         working-directory: ui
         run: npm ci
