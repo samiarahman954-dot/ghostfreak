@@ -236,7 +236,7 @@ export function Campaigns() {
                 <td>{c.daily_session_cap || '-'}</td>
                 <td>
                   <input className="input w-24"
-                    type="number" min={10} max={20000}
+                    type="number" min={1} max={20000}
                     value={sessions[c.id] || 200}
                     title={TIP.sessions_input}
                     onChange={e => setSessions({ ...sessions,

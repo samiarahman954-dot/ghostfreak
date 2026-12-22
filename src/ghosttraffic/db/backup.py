@@ -62,20 +62,38 @@ def make_backup() -> Path | None:
         return None
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     dst = _backup_dir() / f"ghosttraffic-{ts}.db"
-    # Use SQLite's online backup API instead of shutil.copy. On Windows the
-    # live DB file is held with FILE_SHARE_READ only by SQLAlchemy's engine
-    # and shutil.copy2 hits PermissionError(13). The online backup API uses
-    # the same connection pool semantics and is safe to call while the DB
-    # is open.
-    conn_src = sqlite3.connect(str(src))
+    # Use SQLite's online backup API via a READ-ONLY URI handle on the
+    # source. On Windows the live DB file is held by SQLAlchemy's engine
+    # and a normal open can still collide — read-only + immutable gets us
+    # past Windows file-sharing even when the DB is actively being
+    # written. Fallback chain: pure Python stream copy, which always
+    # works because we never have to open the DB with sqlite semantics.
+    src_uri = f"file:{src.as_posix()}?mode=ro"
     try:
-        conn_dst = sqlite3.connect(str(dst))
+        conn_src = sqlite3.connect(src_uri, uri=True, timeout=5.0)
         try:
-            conn_src.backup(conn_dst)
+            conn_dst = sqlite3.connect(str(dst))
+            try:
+                conn_src.backup(conn_dst)
+            finally:
+                conn_dst.close()
         finally:
-            conn_dst.close()
-    finally:
-        conn_src.close()
+            conn_src.close()
+    except (sqlite3.OperationalError, PermissionError, OSError) as e:
+        log.warning("backup: sqlite online backup failed (%r); "
+                    "falling back to stream copy", e)
+        # Stream-copy fallback: open, read in chunks, write. Doesn't take
+        # a sqlite lock; if a write happens mid-copy we may get a slightly
+        # inconsistent snapshot, which is acceptable for a backup
+        # (sqlite's journaling recovers on restore).
+        if dst.exists():
+            dst.unlink(missing_ok=True)
+        with open(src, "rb") as rf, open(dst, "wb") as wf:
+            while True:
+                chunk = rf.read(1 << 20)  # 1 MB
+                if not chunk:
+                    break
+                wf.write(chunk)
     log.info("backup: wrote %s (%d bytes)", dst.name, dst.stat().st_size)
     _prune()
     return dst

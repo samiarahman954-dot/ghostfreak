@@ -82,7 +82,31 @@ class Worker:
                 log.error("No proxy providers available: %s", e)
                 self.router = None
 
+    def _refresh_mode(self) -> None:
+        """Re-read env every job. Chef can flip GT_DIRECT_MODE or paste
+        proxy credentials from the Settings tab mid-run, and we pick it
+        up on the next job without a restart."""
+        direct_now = (os.environ.get("GT_DIRECT_MODE", "")
+                      in {"1", "true", "yes"})
+        # Always try to rebuild the router — if creds just became
+        # available, this will succeed; if they just went away, this will
+        # clear it to None.
+        try:
+            new_router = ProxyRouter.default()
+        except RuntimeError:
+            new_router = None
+        if new_router is not self.router or direct_now != self.direct_mode:
+            self.router = new_router
+            self.direct_mode = direct_now
+            if self.router:
+                log.info("worker %s: router rebuilt — providers available",
+                         self.id)
+            elif self.direct_mode:
+                log.info("worker %s: direct mode active (no proxy, real IP)",
+                         self.id)
+
     async def run_one(self, job: Job) -> bool:
+        self._refresh_mode()
         if not self.router and not self.direct_mode:
             log.warning("no proxy router; skipping job "
                         "(set GT_DIRECT_MODE=1 to test without proxy)")
