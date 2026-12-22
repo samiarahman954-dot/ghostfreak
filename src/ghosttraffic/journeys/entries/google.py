@@ -10,7 +10,8 @@ from ghosttraffic.behavior.timing import micro_pause_ms
 async def enter_via_google(actor: Actor, *, keyword: str,
                             target_hostname: str,
                             find_by_hostname: bool = True,
-                            rng: random.Random | None = None) -> bool:
+                            rng: random.Random | None = None,
+                            **_: object) -> bool:
     rng = rng or random.Random()
     tld_by_country = {"US": "com", "GB": "co.uk", "CA": "ca",
                       "AU": "com.au", "DE": "de"}

@@ -14,7 +14,8 @@ SOCIAL_SEEDS = (
 
 
 async def enter_via_social(actor: Actor, *, target_url: str,
-                            rng: random.Random | None = None) -> bool:
+                            rng: random.Random | None = None,
+                            **_: object) -> bool:
     rng = rng or random.Random()
     seed = rng.choice(SOCIAL_SEEDS)
     try:

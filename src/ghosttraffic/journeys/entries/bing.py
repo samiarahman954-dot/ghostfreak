@@ -10,7 +10,8 @@ from ghosttraffic.behavior.timing import micro_pause_ms
 async def enter_via_bing(actor: Actor, *, keyword: str,
                           target_hostname: str,
                           find_by_hostname: bool = True,
-                          rng: random.Random | None = None) -> bool:
+                          rng: random.Random | None = None,
+                          **_: object) -> bool:
     rng = rng or random.Random()
     await actor.page.goto("https://www.bing.com/",
                            wait_until="domcontentloaded", timeout=45_000)

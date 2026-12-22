@@ -161,11 +161,18 @@ class JourneyRunner:
         try:
             return await fn(actor, **kwargs)
         except TypeError:
-            # Some older entries don't accept every kwarg; retry with the
-            # minimal set the registry promises.
-            return await fn(actor, target_url=p.get("target_url"),
-                            keyword=p.get("keyword", ""),
-                            rng=self._rng)
+            # Entry doesn't accept every kwarg (older / strict signature).
+            # Introspect the function's accepted parameters and pass only
+            # those — avoids "unexpected keyword argument" crashes.
+            import inspect
+            sig = inspect.signature(fn)
+            accepted = {k for k, p in sig.parameters.items()
+                        if p.kind in (
+                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                            inspect.Parameter.KEYWORD_ONLY,
+                        )}
+            trimmed = {k: v for k, v in kwargs.items() if k in accepted}
+            return await fn(actor, **trimmed)
 
     def _on_target_host(self, actor: Actor, plan: JourneyPlan) -> bool:
         try:
