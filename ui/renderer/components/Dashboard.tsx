@@ -24,6 +24,7 @@ export function Dashboard() {
   const [sched, setSched] = useState<any>({ running: false, queue: {} });
   const [concurrency, setConcurrency] = useState(3);
   const [headless, setHeadless] = useState(true);
+  const [readiness, setReadiness] = useState<any>(null);
 
   async function refresh() {
     const s = await runAction(push, 'Load stats',
@@ -32,6 +33,10 @@ export function Dashboard() {
                                () => api.schedStatus(), { silent: true });
     if (s) setStats(s);
     if (q) setSched(q);
+    try {
+      const r = await api.readiness();
+      setReadiness(r);
+    } catch {}
   }
 
   useEffect(() => {
@@ -54,6 +59,30 @@ export function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {readiness && readiness.issues?.length > 0 && (
+        <div className="space-y-2">
+          {readiness.issues.map((it: any) => (
+            <div key={it.key}
+                 className={`panel border-l-4 ${
+                   it.level === 'error'
+                     ? 'border-red-500 bg-red-950/40'
+                     : 'border-amber-500 bg-amber-950/30'
+                 }`}>
+              <div className="flex items-start gap-2">
+                <span className="text-lg leading-6">
+                  {it.level === 'error' ? '🛑' : '⚠️'}
+                </span>
+                <div>
+                  <div className="font-semibold">{it.message}</div>
+                  <div className="text-sm text-slate-400 mt-1">
+                    {it.fix}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">
           Dashboard

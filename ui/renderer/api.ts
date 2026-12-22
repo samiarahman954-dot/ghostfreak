@@ -82,6 +82,7 @@ export const api = {
     j<any>(`/traces/${sessionId}/artifacts`),
   // Settings — v0.10.0
   getSettings: () => j<any>('/settings'),
+  readiness: () => j<any>('/settings/readiness'),
   saveSettings: (values: Record<string, string>) =>
     j<any>('/settings', { method: 'POST', body: JSON.stringify({ values }) }),
   postbackUrl: (campaignId: string, host?: string) =>

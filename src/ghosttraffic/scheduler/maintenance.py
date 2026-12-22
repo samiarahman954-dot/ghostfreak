@@ -62,8 +62,8 @@ async def job_age_nursery() -> None:
     cookies/localStorage look lived-in rather than fresh-boot."""
     try:
         from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import Profile
         from ghosttraffic.profiles.aging import seed_if_needed
-        from ghosttraffic.profiles.models import Profile
         seeded = 0
         with db_session() as s:
             # Hasattr check keeps this safe on older schemas where

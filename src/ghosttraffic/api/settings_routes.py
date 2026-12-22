@@ -206,6 +206,56 @@ def post_settings(upd: SettingsUpdate) -> dict:
             "written_keys": [k for k in upd.values if k != "***"]}
 
 
+@settings_router.get("/readiness")
+@_safe
+def readiness() -> dict:
+    """Quick health gate for the UI: does the backend have what it needs
+    to actually run sessions? Returns a list of blocking issues so the
+    Dashboard can show a prominent banner before a chef hits Start and
+    gets confused by silent 'no proxy router; skipping job' errors."""
+    env = {**_read_env(), **{k: os.environ.get(k, "")
+                              for k in _KNOWN_KEYS}}
+    issues: list[dict] = []
+
+    direct = env.get("GT_DIRECT_MODE", "").strip() in ("1", "true", "yes")
+    proxy_pairs = [
+        ("PacketStream", "PACKETSTREAM_USERNAME", "PACKETSTREAM_PASSWORD"),
+        ("IPRoyal",      "IPROYAL_USERNAME",      "IPROYAL_PASSWORD"),
+        ("BrightData",   "BRIGHTDATA_USERNAME",   "BRIGHTDATA_PASSWORD"),
+        ("Oxylabs",      "OXYLABS_USERNAME",      "OXYLABS_PASSWORD"),
+        ("SmartProxy",   "SMARTPROXY_USERNAME",   "SMARTPROXY_PASSWORD"),
+    ]
+    any_proxy = any(env.get(u) and env.get(p) for _, u, p in proxy_pairs)
+
+    if not any_proxy and not direct:
+        issues.append({
+            "level": "error",
+            "key": "proxy_or_direct_mode",
+            "message": "No proxy credentials AND direct mode is OFF — "
+                       "workers will refuse every job.",
+            "fix": "Settings → paste SmartProxy (or any provider) "
+                   "username + password, OR set GT_DIRECT_MODE=1 for "
+                   "WiFi test mode.",
+        })
+
+    if not env.get("ADSTERRA_API_KEY"):
+        issues.append({
+            "level": "warn",
+            "key": "adsterra_api_key",
+            "message": "ADSTERRA_API_KEY unset — Guard sweep (auto "
+                       "throttle/pause) won't run; revenue stats stay "
+                       "offline.",
+            "fix": "Settings → paste Adsterra API key.",
+        })
+
+    return {
+        "ready": not any(i["level"] == "error" for i in issues),
+        "mode": "direct" if direct else ("proxy" if any_proxy
+                                          else "unconfigured"),
+        "issues": issues,
+    }
+
+
 @settings_router.get("/postback-url/{campaign_id}")
 @_safe
 def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:

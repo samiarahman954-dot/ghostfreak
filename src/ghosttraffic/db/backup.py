@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -62,10 +62,20 @@ def make_backup() -> Path | None:
         return None
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     dst = _backup_dir() / f"ghosttraffic-{ts}.db"
-    # Copy — sqlite file-based so simple file copy is fine while backend is
-    # live if we take a transactional lock; we rely on sqlite's own crash-
-    # safe journaling instead to keep this simple.
-    shutil.copy2(src, dst)
+    # Use SQLite's online backup API instead of shutil.copy. On Windows the
+    # live DB file is held with FILE_SHARE_READ only by SQLAlchemy's engine
+    # and shutil.copy2 hits PermissionError(13). The online backup API uses
+    # the same connection pool semantics and is safe to call while the DB
+    # is open.
+    conn_src = sqlite3.connect(str(src))
+    try:
+        conn_dst = sqlite3.connect(str(dst))
+        try:
+            conn_src.backup(conn_dst)
+        finally:
+            conn_dst.close()
+    finally:
+        conn_src.close()
     log.info("backup: wrote %s (%d bytes)", dst.name, dst.stat().st_size)
     _prune()
     return dst
