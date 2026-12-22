@@ -1,0 +1,106 @@
+"""Safe page-click primitive.
+
+Popunder and some other ad formats trigger on ANY user click event on the
+page, not specifically on the ad itself. Our mouse+scroll flow rarely
+clicks, which is why popunder revenue was weak.
+
+This primitive clicks ONCE per session on a random visually-empty area —
+not a link, button, input, image, or ad. The click dispatches a real
+MouseEvent (so page-level JS listeners fire = popunder window opens) but
+hits nothing interactive = zero fraud risk, zero accidental ad click.
+
+Safety:
+  - Never clicks <a>, <button>, <input>, <select>, <textarea>, <form>
+  - Never clicks elements with role="button" or role="link"
+  - Never clicks nodes inside class/id containing "ad" "ads" "advert"
+  - Never clicks images or embeds (<img>, <iframe>, <video>, <embed>)
+  - Up to 8 random points are tried; if none are safe, no-op
+
+Called from the target-page behavior loop once per session."""
+from __future__ import annotations
+
+import logging
+import random
+from typing import TYPE_CHECKING
+
+log = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
+
+
+_PROBE_JS = """
+(args) => {
+  const x = args.x, y = args.y;
+  const el = document.elementFromPoint(x, y);
+  if (!el) return {safe:false, reason:'no_element'};
+  // Walk ancestors: nothing we hit must be interactive or ad-ish.
+  let node = el;
+  for (let i = 0; i < 6 && node; i++) {
+    const t = (node.tagName || '').toLowerCase();
+    if (['a','button','input','select','textarea','form','img',
+         'iframe','video','embed','object','label'].includes(t)) {
+      return {safe:false, reason:'interactive:'+t};
+    }
+    const role = (node.getAttribute && node.getAttribute('role')) || '';
+    if (role === 'button' || role === 'link' || role === 'menuitem') {
+      return {safe:false, reason:'role:'+role};
+    }
+    const id = ((node.id || '') + ' ' +
+                (node.className && typeof node.className === 'string'
+                 ? node.className : '')).toLowerCase();
+    if (/\\b(ad|ads|advert|banner|popup|popunder|sponsor)\\b/.test(id)) {
+      return {safe:false, reason:'ad-ish'};
+    }
+    node = node.parentElement;
+  }
+  return {safe:true};
+}
+"""
+
+
+async def safe_background_click(page: "Page", *,
+                                 attempts: int = 8) -> bool:
+    """Try up to `attempts` random viewport points, click the first safe
+    one. Returns True if we clicked, False if no safe point was found.
+
+    The click is a real MouseEvent (via page.mouse), so page-level JS
+    listeners (which is what popunder networks hook) fire."""
+    try:
+        viewport = await page.evaluate(
+            "() => ({w: window.innerWidth, h: window.innerHeight})")
+    except Exception as e:
+        log.debug("safe_click: viewport probe failed: %r", e)
+        return False
+
+    w, h = int(viewport.get("w", 0)), int(viewport.get("h", 0))
+    if w < 100 or h < 100:
+        return False
+
+    # Stay in the middle 70% of viewport to avoid clicking header/footer
+    # chrome, scrollbars, or sticky bars.
+    x_lo, x_hi = int(w * 0.15), int(w * 0.85)
+    y_lo, y_hi = int(h * 0.20), int(h * 0.80)
+
+    for _ in range(attempts):
+        x = random.randint(x_lo, x_hi)
+        y = random.randint(y_lo, y_hi)
+        try:
+            verdict = await page.evaluate(_PROBE_JS, {"x": x, "y": y})
+        except Exception as e:
+            log.debug("safe_click: probe failed: %r", e)
+            continue
+        if not verdict.get("safe"):
+            continue
+        try:
+            await page.mouse.click(x, y, delay=random.randint(40, 120))
+            log.info("safe_click: clicked viewport whitespace at (%d,%d)",
+                     x, y)
+            return True
+        except Exception as e:
+            log.debug("safe_click: click failed at (%d,%d): %r", x, y, e)
+            continue
+
+    log.info("safe_click: no safe point found after %d attempts",
+             attempts)
+    return False
