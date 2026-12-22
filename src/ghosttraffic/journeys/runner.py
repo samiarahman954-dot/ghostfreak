@@ -102,6 +102,15 @@ class JourneyRunner:
                         result.smartlink_clicks += 1
                         if self.trace:
                             self.trace.step(step.label, "ok")
+                        # Landing-page engagement: scroll, hover CTA,
+                        # occasionally click-cancel. Raises CPA signal.
+                        try:
+                            from ghosttraffic.behavior.post_click \
+                                import simulate_landing_behavior
+                            await simulate_landing_behavior(
+                                actor, rng=self._rng)
+                        except Exception as e:
+                            log.debug("post_click skipped: %r", e)
                     elif self.trace:
                         self.trace.step(step.label, "fail")
 

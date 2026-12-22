@@ -97,6 +97,9 @@ _KNOWN_KEYS = [
     "GT_INTENT_SIM",          # 1 = hover products + use site search box
     "GT_TARGET_DWELL_MIN",    # seconds on target page, min (default 90)
     "GT_TARGET_DWELL_MAX",    # seconds on target page, max (default 300)
+    # Post-click landing behavior (CPA signal booster, safe — no form fill)
+    "GT_POST_CLICK_SIM",      # 1 = run landing-page sim after smartlink
+    "GT_CTA_CLICK_PROB",      # 0..1, chance of clicking Download/Install
 ]
 
 
