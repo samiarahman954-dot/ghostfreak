@@ -28,7 +28,7 @@ class Campaign(BaseModel):
     in_app_ua_probability: float = 0.60
     warmup_enabled: bool = True
     warmup_sites_min: int = 1
-    warmup_sites_max: int = 2
+    warmup_sites_max: int = 1
     target_dwell_seconds_min: int = 90
     target_dwell_seconds_max: int = 300
     smartlink_click_probability: float = 0.60

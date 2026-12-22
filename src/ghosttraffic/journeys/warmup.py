@@ -31,12 +31,12 @@ async def browse_decoys(actor: Actor, *, n: int,
                         fixed_url: str | None = None) -> int:
     rng = rng or random.Random()
 
-    # Chef testing on WiFi wants to see the target page, not spend 2-3
-    # minutes on decoys per session. Env-gated skip via GT_DIRECT_MODE or
-    # explicit GT_WARMUP_SKIP.
+    # Explicit opt-out only. Direct mode no longer disables warmup — we
+    # still want realistic entry patterns; we just tighten the dwell
+    # time (below) so a fresh chef isn't watching Pinterest for 3 min.
     skip = os.environ.get("GT_WARMUP_SKIP", "").strip() in {"1", "true", "yes"}
-    if (_direct_mode() or skip) and not fixed_url:
-        log.info("warmup skipped (direct/test mode)")
+    if skip and not fixed_url:
+        log.info("warmup skipped (GT_WARMUP_SKIP=1)")
         return 0
 
     done = 0
@@ -48,14 +48,15 @@ async def browse_decoys(actor: Actor, *, n: int,
         pool.extend(DECOY_SITES)
         urls = rng.sample(pool, k=min(n, len(pool)))
 
-    # Dwell time on each decoy, in seconds. Production defaults mimic a
-    # real browsing session (60-180s); tune via GT_WARMUP_DWELL_MIN /
-    # GT_WARMUP_DWELL_MAX for faster iteration.
+    # Dwell time on each decoy, in seconds. Default 12-25s per decoy —
+    # enough for realism (page loaded, scrolled, left) but not so long
+    # chef thinks the session is stuck. Override per-environment:
+    #   GT_WARMUP_DWELL_MIN / GT_WARMUP_DWELL_MAX
     try:
-        dwell_min = int(os.environ.get("GT_WARMUP_DWELL_MIN", "20"))
-        dwell_max = int(os.environ.get("GT_WARMUP_DWELL_MAX", "45"))
+        dwell_min = int(os.environ.get("GT_WARMUP_DWELL_MIN", "12"))
+        dwell_max = int(os.environ.get("GT_WARMUP_DWELL_MAX", "25"))
     except ValueError:
-        dwell_min, dwell_max = 20, 45
+        dwell_min, dwell_max = 12, 25
     dwell_min = max(1, dwell_min)
     dwell_max = max(dwell_min, dwell_max)
 

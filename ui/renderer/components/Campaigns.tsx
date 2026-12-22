@@ -237,10 +237,15 @@ export function Campaigns() {
                 <td>
                   <input className="input w-24"
                     type="number" min={1} max={20000}
-                    value={sessions[c.id] || 200}
+                    placeholder="200"
+                    value={sessions[c.id] ?? ''}
                     title={TIP.sessions_input}
-                    onChange={e => setSessions({ ...sessions,
-                      [c.id]: +e.target.value })} />
+                    onChange={e => {
+                      const raw = e.target.value;
+                      setSessions({ ...sessions,
+                        [c.id]: raw === '' ? undefined as any
+                                            : +raw });
+                    }} />
                 </td>
                 <td className="text-right space-x-2">
                   <button className="btn-ghost" onClick={() => plan(c.id)}
