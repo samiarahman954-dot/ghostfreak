@@ -14,17 +14,23 @@ def _popunder_click_prob() -> float:
     """Chance of firing a popunder-eligible background click during a
     session. Default 0.75 = roughly 3 of 4 sessions trigger popunder
     once. Tune via GT_POPUNDER_CLICK_PROB env (0..1)."""
-    v = os.environ.get("GT_POPUNDER_CLICK_PROB", "0.75")
-    try:
-        return max(0.0, min(1.0, float(v)))
-    except ValueError:
-        return 0.75
+    from ghosttraffic.behavior.quality_mode import quality
+    return quality().popunder_click_prob
 
 
 async def on_target(actor: Actor, *, min_seconds: int, max_seconds: int,
                     rng: random.Random | None = None,
                     hover_selector: str | None = None) -> float:
     rng = rng or random.Random()
+    # Honour mode-aware floor/ceiling — the campaign's configured dwell
+    # is clamped into the active quality profile's range. In TEST mode
+    # this trims a long campaign dwell down for chef speed; in PROD it
+    # lifts a short dwell up to the realism floor.
+    from ghosttraffic.behavior.quality_mode import quality
+    q = quality()
+    min_seconds = max(min_seconds, q.target_dwell_min)
+    max_seconds = min(max(max_seconds, min_seconds + 1),
+                       max(q.target_dwell_max, min_seconds + 1))
     duration_s = rng.uniform(min_seconds, max_seconds)
     vp = actor.page.viewport_size or {"width": 360, "height": 780}
     elapsed = 0.0
@@ -75,5 +81,13 @@ async def on_target(actor: Actor, *, min_seconds: int, max_seconds: int,
                     ])
             except Exception:
                 pass
+
+        # Idle pause — real users look away, switch tabs, drink water.
+        # Mode-aware: production enables these ~30% of loops, test ~15%.
+        if rng.random() < q.idle_pause_prob:
+            idle_s = min(rng.uniform(15.0, 45.0), duration_s - elapsed)
+            if idle_s > 0:
+                await actor.page.wait_for_timeout(idle_s * 1000)
+                elapsed += idle_s
 
     return elapsed

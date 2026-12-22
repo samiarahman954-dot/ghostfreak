@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.11.5"}
+    return {"ok": True, "version": "0.11.6"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -460,7 +460,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.11.5",
+        "version": "0.11.6",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -511,3 +511,12 @@ def cron_status() -> dict:
                          if j.__dict__.get("_last_run", 0) else None,
          } for j in cron.jobs
     ]}
+
+
+@router.get("/quality/mode")
+@_safe
+def quality_mode() -> dict:
+    """Active behavioural quality profile — tells the UI which defaults
+    the pipeline is currently honouring (test vs production)."""
+    from ghosttraffic.behavior.quality_mode import describe_mode
+    return describe_mode()

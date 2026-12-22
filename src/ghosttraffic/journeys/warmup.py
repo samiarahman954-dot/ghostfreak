@@ -48,17 +48,13 @@ async def browse_decoys(actor: Actor, *, n: int,
         pool.extend(DECOY_SITES)
         urls = rng.sample(pool, k=min(n, len(pool)))
 
-    # Dwell time on each decoy, in seconds. Default 12-25s per decoy —
-    # enough for realism (page loaded, scrolled, left) but not so long
-    # chef thinks the session is stuck. Override per-environment:
-    #   GT_WARMUP_DWELL_MIN / GT_WARMUP_DWELL_MAX
-    try:
-        dwell_min = int(os.environ.get("GT_WARMUP_DWELL_MIN", "12"))
-        dwell_max = int(os.environ.get("GT_WARMUP_DWELL_MAX", "25"))
-    except ValueError:
-        dwell_min, dwell_max = 12, 25
-    dwell_min = max(1, dwell_min)
-    dwell_max = max(dwell_min, dwell_max)
+    # Dwell time per decoy site. Mode-aware via quality_mode:
+    #   TEST (direct WiFi): 5-12s per decoy, fast chef verification
+    #   PROD (proxy):       45-120s per decoy, max realism (IVT<8%)
+    from ghosttraffic.behavior.quality_mode import quality
+    q = quality()
+    dwell_min = q.warmup_dwell_min
+    dwell_max = q.warmup_dwell_max
 
     for url in urls:
         try:
