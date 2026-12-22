@@ -50,24 +50,10 @@ class QualityProfile:
     idle_pause_prob: float    # chance of 15-45s "thinking" pause
 
 
-# Quick, chef-friendly defaults. Session wraps in 45-90 seconds.
-_TEST_DEFAULTS = QualityProfile(
-    warmup_decoy_min=0,
-    warmup_decoy_max=1,
-    warmup_dwell_min=5,
-    warmup_dwell_max=12,
-    target_dwell_min=30,
-    target_dwell_max=60,
-    popunder_click_prob=0.75,
-    form_fill_prob=0.05,
-    multi_tab_enabled=False,
-    cookie_warmup_enabled=False,
-    scroll_depth_bias=0.60,
-    idle_pause_prob=0.15,
-)
-
-# Max-realism defaults. Session is 2-5 minutes, Adsterra fraud model
-# treats these as real users. Optimised for IVT < 8%.
+# Chef's call (v0.11.8): production and test use the SAME max-realism
+# defaults. Quality > demo speed. Earning depends on keeping IVT < 8%.
+# A test-mode shortcut would train chef into muscle memory that doesn't
+# match production, and would push bad patterns into live traffic.
 _PROD_DEFAULTS = QualityProfile(
     warmup_decoy_min=1,
     warmup_decoy_max=2,
@@ -82,6 +68,7 @@ _PROD_DEFAULTS = QualityProfile(
     scroll_depth_bias=0.85,
     idle_pause_prob=0.30,
 )
+_TEST_DEFAULTS = _PROD_DEFAULTS
 
 
 def quality() -> QualityProfile:

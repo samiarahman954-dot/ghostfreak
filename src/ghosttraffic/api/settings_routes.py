@@ -92,6 +92,11 @@ _KNOWN_KEYS = [
     "GT_WARMUP_SKIP",         # 1 = skip decoys entirely (fastest test)
     "GT_WARMUP_DWELL_MIN",    # seconds per decoy, min (default 20)
     "GT_WARMUP_DWELL_MAX",    # seconds per decoy, max (default 45)
+    # Intent simulation + multi-page browsing (CPM boosters)
+    "GT_MULTI_PAGE",          # 1 = click 1-3 internal links per session
+    "GT_INTENT_SIM",          # 1 = hover products + use site search box
+    "GT_TARGET_DWELL_MIN",    # seconds on target page, min (default 90)
+    "GT_TARGET_DWELL_MAX",    # seconds on target page, max (default 300)
 ]
 
 

@@ -90,4 +90,21 @@ async def on_target(actor: Actor, *, min_seconds: int, max_seconds: int,
                 await actor.page.wait_for_timeout(idle_s * 1000)
                 elapsed += idle_s
 
+    # Shopping-intent micro-interactions + multi-page browsing — raise
+    # Adsterra's "engaged visitor" + "pages/session" signals, lifts CPM.
+    try:
+        from ghosttraffic.behavior.intent_sim import (
+            simulate_shopping_intent, browse_additional_pages,
+        )
+        if await simulate_shopping_intent(actor, rng=rng):
+            elapsed += 5.0
+        extra_pages = await browse_additional_pages(
+            actor, pages_min=1, pages_max=3,
+            dwell_min_s=20.0, dwell_max_s=60.0, rng=rng)
+        if extra_pages:
+            # Approximate time spent on extra pages for the session total.
+            elapsed += extra_pages * 40.0
+    except Exception as e:
+        log.debug("intent/multi-page skipped: %r", e)
+
     return elapsed
