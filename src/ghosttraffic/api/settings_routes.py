@@ -88,6 +88,10 @@ _KNOWN_KEYS = [
     "GT_MULTI_TAB",           # 1 = open 1-2 background tabs per session
     "GT_FORM_FILL_PROB",      # 0..1, chance of typing in a search box
     "GT_POPUNDER_CLICK_PROB", # 0..1, chance of safe page-click per session
+    # Warmup tuning (visits to 1-2 decoy sites before target, for realism)
+    "GT_WARMUP_SKIP",         # 1 = skip decoys entirely (fastest test)
+    "GT_WARMUP_DWELL_MIN",    # seconds per decoy, min (default 20)
+    "GT_WARMUP_DWELL_MAX",    # seconds per decoy, max (default 45)
 ]
 
 
