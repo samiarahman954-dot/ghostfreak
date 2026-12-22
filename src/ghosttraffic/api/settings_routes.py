@@ -78,6 +78,15 @@ _KNOWN_KEYS = [
     "GT_CURL_IMPERSONATE_FLAVOR",
     "GT_DIRECT_MODE",  # test mode: use local WiFi, no proxy
     "GT_HEADLESS",     # 0 = show Chromium windows; 1 = run hidden
+    # Maintenance cron
+    "GT_CRON_ENABLED",        # default "1"
+    "GT_BACKUP_RETENTION",    # daily DB backups to keep, default 7
+    # Per-domain rate limiter
+    "GT_DEFAULT_DOMAIN_RPM",  # per-hostname requests per minute cap
+    # Realism toggles
+    "GT_COOKIE_WARMUP",       # 1 = warm up fresh profile cookie jar
+    "GT_MULTI_TAB",           # 1 = open 1-2 background tabs per session
+    "GT_FORM_FILL_PROB",      # 0..1, chance of typing in a search box
 ]
 
 

@@ -88,7 +88,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.10.10</div>
+          <div className="text-xs text-slate-500 mt-6">v0.11.0</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {tab === 'dash' && <Dashboard />}

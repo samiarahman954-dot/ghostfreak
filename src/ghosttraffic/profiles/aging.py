@@ -1,0 +1,87 @@
+"""Nursery profile aging simulator.
+
+Fresh profiles historically just sat in the nursery for 7 days doing
+nothing — "aged" by clock only. A smarter model: give each nursery
+profile a sparse synthetic "pre-launch browsing history" so when they
+graduate to active, their state (cookies for X sites, localStorage for
+Y, bookmark hints) looks lived-in.
+
+This module records hypothetical browsing events into the profile row's
+`seed_history` JSON column. The browser launcher reads this at session
+start and seeds cookies/localStorage before the real session begins.
+
+Called by the cron runner once an hour: for each nursery profile aged
+>= 24h without a seed, generate 20-50 synthetic history items spread
+over the profile's would-be previous week."""
+from __future__ import annotations
+
+import logging
+import random
+import time
+from datetime import datetime, timedelta
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+
+# Pools by interest tag — real-feeling site lists per vertical. Keep
+# small, high-trust. Selected so mixing across profiles looks like
+# different real people with different interests.
+_INTEREST_SITES: dict[str, list[str]] = {
+    "tech":          ["news.ycombinator.com", "arstechnica.com",
+                      "theverge.com", "techcrunch.com"],
+    "finance":       ["bloomberg.com", "cnbc.com", "investopedia.com",
+                      "reuters.com/markets"],
+    "shopping":      ["amazon.com", "ebay.com", "etsy.com"],
+    "entertainment": ["youtube.com", "spotify.com", "imdb.com"],
+    "sports":        ["espn.com", "bbc.com/sport"],
+    "news":          ["cnn.com", "bbc.com", "reuters.com"],
+    "social":        ["reddit.com", "twitter.com", "facebook.com"],
+    "weather":       ["weather.com", "accuweather.com"],
+}
+
+
+def synthesize_history(interests: list[str], *,
+                        count: int | None = None) -> list[dict[str, Any]]:
+    """Return a list of `{site, visited_at, duration_s}` items, spread
+    across the past 7 days, weighted by the profile's interests plus
+    some random "everybody browses these" sites."""
+    count = count or random.randint(20, 50)
+    pool: list[str] = []
+    for tag in interests:
+        pool.extend(_INTEREST_SITES.get(tag, []))
+    # Always a chunk of general-population sites
+    pool.extend(_INTEREST_SITES["news"])
+    pool.extend(_INTEREST_SITES["weather"])
+    if not pool:
+        pool = _INTEREST_SITES["news"]
+    now = datetime.now()
+    out = []
+    for _ in range(count):
+        days_ago = random.uniform(0.5, 7.0)
+        when = now - timedelta(days=days_ago)
+        out.append({
+            "site":        random.choice(pool),
+            "visited_at":  when.isoformat(),
+            "duration_s":  random.randint(8, 240),
+        })
+    out.sort(key=lambda e: e["visited_at"])
+    return out
+
+
+def seed_if_needed(profile: Any) -> bool:
+    """If this nursery profile has no seed history and was created > 24h
+    ago, write one. Returns True if we seeded.
+
+    `profile` is a SQLAlchemy Profile row with a .seed_history column
+    (JSON) and .interests, .created_at, .state."""
+    if getattr(profile, "seed_history", None):
+        return False
+    created = getattr(profile, "created_at", None)
+    if created and (datetime.now() - created).total_seconds() < 86400:
+        return False
+    interests = getattr(profile, "interests", []) or []
+    profile.seed_history = synthesize_history(interests)
+    log.info("aging: seeded %d history events into profile %s",
+             len(profile.seed_history), str(profile.id)[:8])
+    return True

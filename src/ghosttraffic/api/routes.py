@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.10.10"}
+    return {"ok": True, "version": "0.11.0"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -460,7 +460,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.10.10",
+        "version": "0.11.0",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -471,3 +471,43 @@ def debug_system() -> dict:
         "env_keys_set": sorted(env_keys),
         "pool_running": bool(_pool_task and not _pool_task.done()),
     }
+
+
+# ─── v0.11.0 maintenance endpoints ────────────────────────────────────
+@router.get("/backups")
+@_safe
+def backups_list() -> dict:
+    from ghosttraffic.db.backup import list_backups
+    return {"items": list_backups()}
+
+
+@router.post("/backups/run")
+@_safe
+def backups_run() -> dict:
+    from ghosttraffic.db.backup import make_backup
+    p = make_backup()
+    return {"ok": True, "path": str(p) if p else None,
+            "note": "skipped (non-sqlite DB)" if not p else ""}
+
+
+@router.get("/rate-limit/status")
+@_safe
+def rate_limit_status() -> dict:
+    from ghosttraffic.scheduler.rate_limiter import rate_limiter
+    return {"items": rate_limiter.snapshot()}
+
+
+@router.get("/cron/status")
+@_safe
+def cron_status() -> dict:
+    from ghosttraffic.scheduler.cron import cron
+    import time
+    now = time.time()
+    return {"items": [
+        {"name": j.name,
+         "interval_seconds": j.interval_seconds,
+         "last_run_epoch": j.__dict__.get("_last_run", 0),
+         "age_seconds": (now - j.__dict__.get("_last_run", 0))
+                         if j.__dict__.get("_last_run", 0) else None,
+         } for j in cron.jobs
+    ]}

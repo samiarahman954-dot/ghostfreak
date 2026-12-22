@@ -89,7 +89,32 @@ async def _lifespan(_: FastAPI):
         except Exception:
             pass
     _ensure_playwright_chromium()
-    yield
+    # Cron runner — maintenance jobs so chef never has to click Housekeep,
+    # Guard Sweep, or trigger a DB backup. Jobs register themselves and the
+    # runner loops until lifespan tear-down.
+    try:
+        from ghosttraffic.scheduler.cron import cron, is_enabled
+        if is_enabled():
+            from ghosttraffic.scheduler.maintenance import (
+                job_housekeep, job_guard_sweep, job_db_backup,
+                job_age_nursery,
+            )
+            cron.register("housekeep",   3600,  job_housekeep)
+            cron.register("guard_sweep", 1800,  job_guard_sweep)
+            cron.register("db_backup",   86400, job_db_backup)
+            cron.register("age_nursery", 3600,  job_age_nursery)
+            await cron.start()
+            log.info("cron runner active with 4 maintenance jobs")
+    except Exception as e:
+        log.exception("cron bootstrap failed")
+    try:
+        yield
+    finally:
+        try:
+            from ghosttraffic.scheduler.cron import cron
+            await cron.stop()
+        except Exception:
+            pass
 
 
 app = FastAPI(title="GhostTraffic API", version="0.10.5", lifespan=_lifespan)
