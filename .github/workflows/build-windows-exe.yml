@@ -89,6 +89,7 @@ jobs:
           name: GhostTraffic-Setup-Windows
           path: ui/dist-installer/*.exe
           if-no-files-found: error
+          retention-days: 2
 
       - name: Attach to GitHub Release (tag builds)
         if: startsWith(github.ref, 'refs/tags/v')
