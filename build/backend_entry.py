@@ -25,6 +25,19 @@ def _set_defaults() -> None:
                                    str(Path.home() / ".ghosttraffic")))
     gt_home.mkdir(parents=True, exist_ok=True)
 
+    # Load the Settings tab's .env BEFORE anything reads env vars. Without
+    # this, saved SmartProxy creds, Adsterra API key, and every flag written
+    # from Settings looked persisted on disk but never reached the running
+    # process: load_dotenv() with no args reads CWD, not ~/.ghosttraffic.
+    # Matches the symptom of "SmartProxyProvider disabled" after save.
+    try:
+        from dotenv import load_dotenv as _ld
+        env_file = gt_home / ".env"
+        if env_file.exists():
+            _ld(env_file, override=False)
+    except Exception:
+        pass
+
     # DB in user home — Program Files is read-only for non-admin users.
     os.environ.setdefault("DATABASE_URL",
                            f"sqlite:///{gt_home / 'ghosttraffic.db'}")

@@ -202,14 +202,18 @@ class Worker:
                 await self._register_failure(job.campaign_id, camp,
                                              reason="proxy_unavailable")
                 return False
-        else:
+        # Allocate the session id BEFORE logging so the "session[xxxxx]"
+        # line in Logs matches the trace folder + DB row ids. Previously
+        # this logged the profile id instead, so clicking a line in Logs
+        # and searching Traces returned nothing.
+        session_uuid = _uuid.uuid4()
+        if lease is None:
             # Direct mode — no proxy lease, controller will launch with the
             # machine's own IP. The log makes this obvious every job so it
             # never goes unnoticed in production.
             log.info("DIRECT MODE: session[%s %s] using local WiFi IP",
-                     str(pid)[:8], job.campaign_id)
+                     str(session_uuid)[:8], job.campaign_id)
 
-        session_uuid = _uuid.uuid4()
         plan = build_plan(camp, profile)
         trace = TraceRecorder(session_uuid, job.campaign_id, str(pid))
         try:

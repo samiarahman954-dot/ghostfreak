@@ -19,6 +19,12 @@ export function Logs() {
   const [paused, setPaused] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Held in a ref so onmessage reads the live value without the effect
+  // tearing down the socket every toggle. Before this, each pause/resume
+  // closed + reopened the WebSocket, dropping every line that arrived in
+  // between.
+  const pausedRef = useRef(paused);
+  useEffect(() => { pausedRef.current = paused; }, [paused]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -31,7 +37,7 @@ export function Logs() {
       ws = new WebSocket(url);
       wsRef.current = ws;
       ws.onmessage = (evt) => {
-        if (paused) return;
+        if (pausedRef.current) return;
         try {
           const rec: LogRec = JSON.parse(evt.data);
           setRows(prev => {
@@ -43,7 +49,7 @@ export function Logs() {
       ws.onerror = () => { /* server drops on auth fail; ignore */ };
     })();
     return () => { cancelled = true; try { ws?.close(); } catch {} };
-  }, [paused]);
+  }, []);
 
   useEffect(() => {
     if (!paused) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
