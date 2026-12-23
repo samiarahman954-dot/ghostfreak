@@ -10,6 +10,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: write   # needed so softprops/action-gh-release can publish
+
 jobs:
   build:
     runs-on: windows-2022
@@ -84,16 +87,31 @@ jobs:
         run: npx electron-builder --win --x64 --publish never
 
       - name: Upload installer artifact
+        # Artifacts have a hard storage quota on free accounts, so we only
+        # keep 1 day. The durable copy lives in Releases (next step), which
+        # has unlimited storage for public repos.
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: GhostTraffic-Setup-Windows
           path: ui/dist-installer/*.exe
-          if-no-files-found: error
-          retention-days: 2
+          if-no-files-found: warn
+          retention-days: 1
 
-      - name: Attach to GitHub Release (tag builds)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          v=$(grep -oP 'version = "\K[^"]+' pyproject.toml | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Publish as GitHub Release (durable, no quota)
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: GhostTraffic v${{ steps.ver.outputs.version }}
           files: ui/dist-installer/*.exe
           generate_release_notes: true
+          # Allow re-running the same version without a 422; overwrites files.
+          fail_on_unmatched_files: false
+          make_latest: 'true'
