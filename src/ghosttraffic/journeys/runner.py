@@ -102,13 +102,26 @@ class JourneyRunner:
                         result.smartlink_clicks += 1
                         if self.trace:
                             self.trace.step(step.label, "ok")
+                        # Capture target URL before leaving so we can
+                        # navigate back once post_click finishes.
+                        try:
+                            origin_url = actor.page.url
+                        except Exception:
+                            origin_url = ""
                         # Landing-page engagement: scroll, hover CTA,
                         # occasionally click-cancel. Raises CPA signal.
                         try:
                             from ghosttraffic.behavior.post_click \
-                                import simulate_landing_behavior
+                                import (simulate_landing_behavior,
+                                        return_to_origin)
                             await simulate_landing_behavior(
                                 actor, rng=self._rng)
+                            # 30% chance: head back to target page and
+                            # browse more. Matches real "didn't convert"
+                            # user flow, lifts target impressions.
+                            if origin_url:
+                                await return_to_origin(
+                                    actor, origin_url, rng=self._rng)
                         except Exception as e:
                             log.debug("post_click skipped: %r", e)
                     elif self.trace:

@@ -164,3 +164,65 @@ async def simulate_landing_behavior(actor: "Actor", *,
 
     log.info("post_click: landing behavior done %s", result)
     return result
+
+
+def _return_prob() -> float:
+    """Chance the bot navigates back to the target page after post_click
+    instead of ending the session on the offer. Default 30% — real users
+    who don't convert often return to the source page to keep browsing."""
+    try:
+        return float(os.environ.get("GT_RETURN_TO_ORIGIN_PROB", "0.30"))
+    except ValueError:
+        return 0.30
+
+
+async def return_to_origin(actor: "Actor", origin_url: str, *,
+                           min_dwell_s: float = 15.0,
+                           max_dwell_s: float = 30.0,
+                           rng: random.Random | None = None) -> dict:
+    """After a smartlink click + landing dwell, sometimes navigate back
+    to the target page and browse a bit more. Raises target-page
+    impressions by 1-2 and matches real "didn't convert, came back" flow.
+
+    Gated by GT_RETURN_TO_ORIGIN_PROB (0..1). Caller must pass the URL
+    the bot was on BEFORE clicking the smartlink."""
+    rng = rng or random.Random()
+    result = {"returned": False, "scrolled": 0}
+
+    if rng.random() >= _return_prob():
+        log.debug("return_to_origin: skipped (rolled above threshold)")
+        return result
+    if not origin_url:
+        log.debug("return_to_origin: no origin_url given")
+        return result
+
+    try:
+        await actor.page.goto(origin_url, wait_until="domcontentloaded",
+                              timeout=20000)
+        result["returned"] = True
+        log.info("return_to_origin: navigated back to %s", origin_url)
+    except Exception as e:
+        log.debug("return_to_origin: goto failed: %r", e)
+        return result
+
+    # Short settle then browse the target page a bit more.
+    await actor.page.wait_for_timeout(rng.uniform(1500, 3500))
+    duration = rng.uniform(min_dwell_s, max_dwell_s)
+    elapsed = 2.5
+
+    while elapsed < duration:
+        vp = actor.page.viewport_size or {"height": 780}
+        try:
+            await actor.scroll(rng.uniform(vp["height"] * 0.3,
+                                            vp["height"] * 0.7))
+            result["scrolled"] += 1
+        except Exception:
+            pass
+        pause = rng.uniform(3.0, 7.0)
+        pause = min(pause, duration - elapsed)
+        if pause > 0:
+            await actor.page.wait_for_timeout(pause * 1000)
+            elapsed += pause
+
+    log.info("return_to_origin: %s", result)
+    return result

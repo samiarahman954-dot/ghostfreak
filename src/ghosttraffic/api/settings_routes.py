@@ -100,6 +100,7 @@ _KNOWN_KEYS = [
     # Post-click landing behavior (CPA signal booster, safe — no form fill)
     "GT_POST_CLICK_SIM",      # 1 = run landing-page sim after smartlink
     "GT_CTA_CLICK_PROB",      # 0..1, chance of clicking Download/Install
+    "GT_RETURN_TO_ORIGIN_PROB", # 0..1, chance of going back to target
 ]
 
 
