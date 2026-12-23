@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.11.13"}
+    return {"ok": True, "version": "0.11.14"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -435,7 +435,7 @@ def debug_client_error(err: ClientErrorIn) -> dict:
 @_safe
 def debug_clear() -> dict:
     from ghosttraffic.obs import debug as _dbg
-    return {"cleared": _dbg.clear()}
+    return {"ok": True, "cleared": _dbg.clear()}
 
 
 @router.get("/debug/system")
@@ -460,7 +460,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.11.13",
+        "version": "0.11.14",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
