@@ -131,3 +131,42 @@ async def job_profile_restock() -> None:
                  live, target, deficit, made)
     except Exception as e:
         log.exception("cron.restock failed: %r", e)
+
+
+async def job_weekly_report() -> None:
+    """Build a weekly summary (sessions, impressions, revenue, errors)
+    and send it through any configured alert sink (Telegram/Slack/webhook).
+    Silent no-op if no sink is configured."""
+    import os
+    try:
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import ProfileSession
+        from datetime import datetime, timedelta
+        cutoff = datetime.utcnow() - timedelta(days=7)
+        with db_session() as s:
+            rows = s.query(ProfileSession).filter(
+                ProfileSession.created_at >= cutoff).all()
+            sessions = len(rows)
+            ok = sum(1 for r in rows if r.outcome == "success")
+            fail = sessions - ok
+            impr = sum(getattr(r, "impressions", 0) or 0 for r in rows)
+            clicks = sum(getattr(r, "smartlink_clicks", 0) or 0 for r in rows)
+        text = (
+            f"GhostTraffic weekly report\n"
+            f"  Sessions: {sessions}  (ok: {ok}  fail: {fail})\n"
+            f"  Impressions: {impr}\n"
+            f"  Smartlink clicks: {clicks}\n"
+            f"  Success rate: {(ok/sessions*100):.1f}%"
+            if sessions else "No sessions recorded in the last 7 days."
+        )
+        # Reuse the alerts module's sink router — falls back to log if no
+        # sink is configured, which is harmless.
+        try:
+            from ghosttraffic.obs.alerts import alert_sink
+            await alert_sink.emit("weekly_report", "ghosttraffic",
+                                   text, force=True)
+        except Exception as e:
+            log.info("weekly report (sink error, logging only): %s\n%s",
+                     e, text)
+    except Exception as e:
+        log.exception("cron.weekly_report failed: %r", e)

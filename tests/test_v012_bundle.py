@@ -1,0 +1,86 @@
+"""Smoke tests for v0.12.0 long-term stability bundle."""
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _db(monkeypatch):
+    home = tempfile.mkdtemp(prefix="gt_v012_")
+    monkeypatch.setenv("GT_HOME", home)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{home}/test.db")
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from ghosttraffic.db.models import Base
+    from ghosttraffic.config import settings as _cfg
+    _cfg.database_url = f"sqlite:///{home}/test.db"
+    import ghosttraffic.db.session as _dbs
+    _dbs._engine = create_engine(_cfg.database_url, future=True)
+    _dbs._SessionFactory = sessionmaker(
+        bind=_dbs._engine, autoflush=False, expire_on_commit=False)
+    Base.metadata.create_all(_dbs._engine)
+    yield
+
+
+def test_weekly_report_empty_db_no_crash(monkeypatch):
+    """Zero sessions in last 7d → logs, doesn't raise."""
+    from ghosttraffic.scheduler.maintenance import job_weekly_report
+    # No sink configured → falls through to log message
+    asyncio.run(job_weekly_report())  # must not raise
+
+
+def test_export_bundle_basic():
+    """GET /export returns a well-formed bundle even with empty DB."""
+    from ghosttraffic.api.portability import export_bundle
+    resp = export_bundle()
+    import json
+    body = json.loads(resp.body)
+    assert body["version"] == "1"
+    assert "exported_at" in body
+    assert isinstance(body["settings"], dict)
+    assert isinstance(body["campaigns"], list)
+    assert isinstance(body["profiles"], list)
+
+
+def test_worker_recycle_env_parses(monkeypatch):
+    """GT_WORKER_SESSIONS_PER_CYCLE env is read by Worker.__init__."""
+    monkeypatch.setenv("GT_WORKER_SESSIONS_PER_CYCLE", "50")
+    from ghosttraffic.scheduler.worker import Worker
+    w = Worker(worker_id="test")
+    assert w.sessions_per_cycle == 50
+
+
+def test_worker_recycle_env_malformed_falls_back(monkeypatch):
+    monkeypatch.setenv("GT_WORKER_SESSIONS_PER_CYCLE", "garbage")
+    from ghosttraffic.scheduler.worker import Worker
+    w = Worker(worker_id="test")
+    assert w.sessions_per_cycle == 100
+
+
+def test_worker_recycle_zero_disables(monkeypatch):
+    monkeypatch.setenv("GT_WORKER_SESSIONS_PER_CYCLE", "0")
+    from ghosttraffic.scheduler.worker import Worker
+    w = Worker(worker_id="test")
+    assert w.sessions_per_cycle == 0
+
+
+def test_import_bundle_malformed_json_rejects():
+    """Malformed JSON upload → 400, not 500."""
+    from ghosttraffic.api.portability import import_bundle
+    from fastapi import HTTPException
+    from io import BytesIO
+    from unittest.mock import MagicMock
+    upload = MagicMock()
+    upload.read = _async_val(b"{not valid json")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(import_bundle(upload))
+    assert exc.value.status_code == 400
+
+
+def _async_val(v):
+    async def _f(): return v
+    return _f

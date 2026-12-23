@@ -100,14 +100,15 @@ async def _lifespan(_: FastAPI):
                 job_age_nursery,
             )
             from ghosttraffic.scheduler.maintenance import (
-                job_profile_restock)
+                job_profile_restock, job_weekly_report)
             cron.register("housekeep",       3600,  job_housekeep)
             cron.register("guard_sweep",     1800,  job_guard_sweep)
             cron.register("db_backup",       86400, job_db_backup)
             cron.register("age_nursery",     3600,  job_age_nursery)
             cron.register("profile_restock", 21600, job_profile_restock)
+            cron.register("weekly_report",   604800, job_weekly_report)
             await cron.start()
-            log.info("cron runner active with 5 maintenance jobs")
+            log.info("cron runner active with 6 maintenance jobs")
     except Exception as e:
         log.exception("cron bootstrap failed")
     try:
@@ -132,6 +133,10 @@ app.include_router(router)
 # Postback receiver is deliberately mounted at the root (no auth token) so
 # Adsterra can hit /postback/<cid> directly; integrity is enforced by HMAC sig.
 app.include_router(postback_router)
+
+# Export/import router — moves chef's whole setup between PCs.
+from ghosttraffic.api.portability import portability_router  # noqa: E402
+app.include_router(portability_router)
 
 from ghosttraffic.api.settings_routes import settings_router
 app.include_router(settings_router)

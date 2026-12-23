@@ -18,6 +18,36 @@ let chosenPort = 8787;
 const _ring = [];
 const RING_MAX = 2000;
 
+// Supervisor: respawn the backend if it dies unexpectedly. Max 5 restarts
+// in 10 min to avoid tight crash loops. Set _shuttingDown=true before a
+// clean app quit so we don't fight the shutdown.
+let _restarts = [];
+let _shuttingDown = false;
+const RESTART_WINDOW_MS = 10 * 60 * 1000;
+const RESTART_MAX = 5;
+
+function _canRestart() {
+  const now = Date.now();
+  _restarts = _restarts.filter(t => now - t < RESTART_WINDOW_MS);
+  return _restarts.length < RESTART_MAX;
+}
+
+async function _onExit(code, sig) {
+  if (_shuttingDown) return;
+  if (code === 0) return;              // clean exit, nothing to do
+  if (!_canRestart()) {
+    _pushLog('[backend] respawn budget exhausted, giving up\n');
+    return;
+  }
+  _restarts.push(Date.now());
+  _pushLog(`[backend] auto-respawn (${_restarts.length}/${RESTART_MAX})\n`);
+  await new Promise(r => setTimeout(r, 3000));
+  try { await spawnBackend(); }
+  catch (e) {
+    _pushLog(`[backend] respawn failed: ${e.message || e}\n`);
+  }
+}
+
 function _pushLog(line) {
   _ring.push(line);
   if (_ring.length > RING_MAX) _ring.splice(0, _ring.length - RING_MAX);
@@ -109,6 +139,7 @@ async function spawnBackend() {
   });
   child.on('exit', (code, sig) => {
     _pushLog(`[backend] exited code=${code} sig=${sig}\n`);
+    _onExit(code, sig);
   });
   const port = await waitForBackend(8787, 120000);
   _pushLog(`[backend] ready on port ${port}\n`);
@@ -116,6 +147,7 @@ async function spawnBackend() {
 }
 
 async function stopBackend() {
+  _shuttingDown = true;   // tell supervisor not to respawn
   if (!child) return;
   try { child.kill('SIGTERM'); } catch (e) {}
   // Give it 3s to shut down cleanly, then SIGKILL

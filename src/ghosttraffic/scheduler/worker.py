@@ -67,6 +67,16 @@ class Worker:
         self.headless = _headless_default(headless)
         self.campaigns = CampaignStore()
         self.controller = BrowserController(headless=self.headless)
+        # Chromium RAM slowly bloats across long runs. After this many
+        # sessions, the browser controller is rebuilt — frees any leaked
+        # process memory and keeps RAM stable for month-long runs. Tunable
+        # via GT_WORKER_SESSIONS_PER_CYCLE; 0 disables the recycle.
+        try:
+            self.sessions_per_cycle = int(os.environ.get(
+                "GT_WORKER_SESSIONS_PER_CYCLE", "100"))
+        except ValueError:
+            self.sessions_per_cycle = 100
+        self._session_counter = 0
         # Direct mode = use the local WiFi connection, no proxy. For testing
         # and understanding the system before buying residential bandwidth.
         # Opt-in via env flag so production can't drift into it by accident.
@@ -107,6 +117,23 @@ class Worker:
 
     async def run_one(self, job: Job) -> bool:
         self._refresh_mode()
+        # Periodic browser recycle — before every Nth session, rebuild
+        # the BrowserController so leaked Chromium memory from previous
+        # sessions is reclaimed. Chef sees steady RAM on long runs.
+        if (self.sessions_per_cycle > 0
+                and self._session_counter > 0
+                and self._session_counter % self.sessions_per_cycle == 0):
+            log.info("worker %s: recycling browser controller after %d "
+                     "sessions (memory reclaim)",
+                     self.id, self._session_counter)
+            # Dropping the old controller lets Python GC release its
+            # Playwright state; the fresh instance starts clean. Each
+            # session's Chromium process is already closed by the
+            # session() context manager, so nothing is leaking here —
+            # the benefit is draining Playwright's own Python-side
+            # caches that build up over hundreds of sessions.
+            self.controller = BrowserController(headless=self.headless)
+        self._session_counter += 1
         if not self.router and not self.direct_mode:
             log.warning("no proxy router; skipping job "
                         "(set GT_DIRECT_MODE=1 to test without proxy)")
