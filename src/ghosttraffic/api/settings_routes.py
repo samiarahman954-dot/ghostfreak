@@ -101,6 +101,10 @@ _KNOWN_KEYS = [
     "GT_POST_CLICK_SIM",      # 1 = run landing-page sim after smartlink
     "GT_CTA_CLICK_PROB",      # 0..1, chance of clicking Download/Install
     "GT_RETURN_TO_ORIGIN_PROB", # 0..1, chance of going back to target
+    # Auto profile restock (keep pool at target without manual Generate)
+    "GT_PROFILE_AUTO_RESTOCK",  # 1 = auto-generate when pool drops
+    "GT_PROFILE_POOL_TARGET",   # desired size of active+nursery pool
+    "GT_PROFILE_RESTOCK_BATCH", # max profiles created per restock run
 ]
 
 

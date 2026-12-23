@@ -99,12 +99,15 @@ async def _lifespan(_: FastAPI):
                 job_housekeep, job_guard_sweep, job_db_backup,
                 job_age_nursery,
             )
-            cron.register("housekeep",   3600,  job_housekeep)
-            cron.register("guard_sweep", 1800,  job_guard_sweep)
-            cron.register("db_backup",   86400, job_db_backup)
-            cron.register("age_nursery", 3600,  job_age_nursery)
+            from ghosttraffic.scheduler.maintenance import (
+                job_profile_restock)
+            cron.register("housekeep",       3600,  job_housekeep)
+            cron.register("guard_sweep",     1800,  job_guard_sweep)
+            cron.register("db_backup",       86400, job_db_backup)
+            cron.register("age_nursery",     3600,  job_age_nursery)
+            cron.register("profile_restock", 21600, job_profile_restock)
             await cron.start()
-            log.info("cron runner active with 4 maintenance jobs")
+            log.info("cron runner active with 5 maintenance jobs")
     except Exception as e:
         log.exception("cron bootstrap failed")
     try:

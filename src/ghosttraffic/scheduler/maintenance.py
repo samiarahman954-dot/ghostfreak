@@ -80,3 +80,54 @@ async def job_age_nursery() -> None:
         log.info("cron.age_nursery: seeded %d profiles", seeded)
     except Exception as e:
         log.exception("cron.age_nursery failed: %r", e)
+
+
+async def job_profile_restock() -> None:
+    """Keep the active+nursery pool at GT_PROFILE_POOL_TARGET by
+    generating new profiles when retirement shrinks the pool. Opt-out
+    with GT_PROFILE_AUTO_RESTOCK=0 for anyone who prefers manual
+    control. Runs every 6h by default."""
+    import os
+    if os.environ.get("GT_PROFILE_AUTO_RESTOCK", "1") not in {"1", "true",
+                                                                "yes"}:
+        log.debug("cron.restock: disabled by env, skipping")
+        return
+
+    try:
+        target = int(os.environ.get("GT_PROFILE_POOL_TARGET", "1000"))
+    except ValueError:
+        target = 1000
+    if target <= 0:
+        return
+
+    # Cap how many we create per run so one restock call never blocks
+    # the loop for minutes on a very depleted pool.
+    try:
+        batch_cap = int(os.environ.get("GT_PROFILE_RESTOCK_BATCH", "200"))
+    except ValueError:
+        batch_cap = 200
+    batch_cap = max(1, min(batch_cap, 1000))
+
+    try:
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import Profile
+        from ghosttraffic.profiles.generator import ProfileGenerator
+        from ghosttraffic.profiles.vault import ProfileVault
+        with db_session() as s:
+            live = s.query(Profile).filter(
+                Profile.state.in_(["active", "nursery"])).count()
+            deficit = target - live
+            if deficit <= 0:
+                log.debug("cron.restock: pool at %d (target %d), nothing "
+                          "to do", live, target)
+                return
+            to_make = min(deficit, batch_cap)
+            gen = ProfileGenerator()
+            blueprints = gen.generate_many(to_make)
+            created_ids = ProfileVault(s).bulk_create(blueprints)
+            s.commit()
+            made = len(created_ids)
+        log.info("cron.restock: pool=%d/%d deficit=%d, created=%d",
+                 live, target, deficit, made)
+    except Exception as e:
+        log.exception("cron.restock failed: %r", e)
