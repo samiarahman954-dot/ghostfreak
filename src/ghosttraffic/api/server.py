@@ -171,8 +171,44 @@ def _file_token() -> str:
     return p.read_text().strip() if p.exists() else ""
 
 
+def _find_free_port(start: int, span: int = 13) -> int:
+    """Try `start` first; if taken, walk up to `start + span - 1`. Picks
+    the first port a bind() succeeds on so uvicorn doesn't later crash
+    with [Errno 98] mid-start. 13 slots: 8787 → 8799."""
+    import socket
+    for offset in range(span):
+        candidate = start + offset
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", candidate))
+            return candidate
+        except OSError:
+            continue
+    raise RuntimeError(
+        f"Could not find a free port in range {start}-{start+span-1}. "
+        "Another GhostTraffic may already be running — close it and retry."
+    )
+
+
+def _write_port_file(port: int) -> None:
+    """Tell the Electron shell which port we actually picked. The shell
+    reads ~/.ghosttraffic/port once the probe loop starts and connects
+    to whichever port is there — no hardcoded fallback, no 120s timeout."""
+    try:
+        p = Path.home() / ".ghosttraffic" / "port"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(port))
+    except Exception as e:
+        log.warning("could not write port file: %r", e)
+
+
 def run() -> None:
-    port = int(os.environ.get("GT_API_PORT", "8787"))
+    requested = int(os.environ.get("GT_API_PORT", "8787"))
+    port = _find_free_port(requested)
+    if port != requested:
+        log.warning("port %d busy, using %d instead", requested, port)
+    _write_port_file(port)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
 

@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.11.11"}
+    return {"ok": True, "version": "0.11.12"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -460,7 +460,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.11.11",
+        "version": "0.11.12",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),

@@ -85,6 +85,12 @@ async function spawnBackend() {
     _pushLog('[backend] FATAL: ' + msg + '\n');
     throw new Error(msg);
   }
+  // Wipe any stale port file from a previous crashed run — otherwise the
+  // probe loop connects to a dead port and hangs until timeout.
+  try {
+    const stale = path.join(os.homedir(), '.ghosttraffic', 'port');
+    if (fs.existsSync(stale)) fs.unlinkSync(stale);
+  } catch (e) { /* ignore */ }
   _pushLog('[backend] spawning ' + exe + '\n');
   child = spawn(exe, [], {
     env: Object.assign({}, process.env, { GT_API_PORT: '8787' }),
