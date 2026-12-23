@@ -144,8 +144,9 @@ async def job_weekly_report() -> None:
         from datetime import datetime, timedelta
         cutoff = datetime.utcnow() - timedelta(days=7)
         with db_session() as s:
+            # Column is `started_at` (session start time), not `created_at`.
             rows = s.query(ProfileSession).filter(
-                ProfileSession.created_at >= cutoff).all()
+                ProfileSession.started_at >= cutoff).all()
             sessions = len(rows)
             ok = sum(1 for r in rows if r.outcome == "success")
             fail = sessions - ok
