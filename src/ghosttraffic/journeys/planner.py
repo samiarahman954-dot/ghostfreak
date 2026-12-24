@@ -70,13 +70,29 @@ def build_plan(campaign: Campaign, profile: Profile,
     steps: list[Step] = []
     est = 0.0
 
-    # Optional deeper referrer chain
+    # Optional deeper referrer chain — happens BEFORE entry so the
+    # chain goes: referrer hops → entry source → target. Running them
+    # after entry would make the bot leave the target and come back,
+    # which (a) looks unnatural to detectors and (b) makes chef see
+    # "target → source → target" flashing as the real target page
+    # gets abandoned mid-dwell. Keep warmup upstream of entry.
     for i in range(min(3, max(0, campaign.referrer_chain_depth))):
         seed = rng.choice(REFERRER_CHAIN_SEEDS)
         steps.append(Step(kind=StepKind.warmup,
                           label=f"ref_hop_{i}",
                           payload={"n": 1, "fixed_url": seed}))
         est += 25
+
+    # General warmup — decoy browsing BEFORE entry to seed the cookie
+    # bank and make the profile look like it's been browsing before
+    # arriving at chef's target. Was previously AFTER entry, which
+    # abandoned the target mid-dwell.
+    if campaign.warmup_enabled:
+        n = rng.randint(campaign.warmup_sites_min, campaign.warmup_sites_max)
+        if n > 0:
+            steps.append(Step(kind=StepKind.warmup,
+                              label=f"warmup:{n}sites", payload={"n": n}))
+            est += n * 30
 
     steps.append(Step(
         kind=StepKind.entry, label=f"entry:{entry}",
@@ -86,13 +102,6 @@ def build_plan(campaign: Campaign, profile: Profile,
                  "find_by_hostname": campaign.serp_find_by_hostname},
     ))
     est += 45
-
-    if campaign.warmup_enabled:
-        n = rng.randint(campaign.warmup_sites_min, campaign.warmup_sites_max)
-        if n > 0:
-            steps.append(Step(kind=StepKind.warmup,
-                              label=f"warmup:{n}sites", payload={"n": n}))
-            est += n * 30
 
     # Blend persona bounds with campaign bounds — the inner range
     # (max of mins, min of maxes) keeps chef's campaign limits as a
