@@ -12,14 +12,12 @@ def test_burst_logic_in_source():
     assert "<= 20" in src or "<=20" in src, (
         "commit_plan must burst small runs (≤20)"
     )
-    assert "15 * 60" in src or "900" in src, (
-        "Burst window should be 15 minutes"
-    )
 
 
-def test_6_sessions_all_fit_in_15_min_window(monkeypatch):
-    """Simulate chef's exact case: 6 sessions dispatched. All due
-    times should be within now + 15 min + small slack."""
+def test_6_sessions_all_fit_in_90s_window(monkeypatch):
+    """Simulate chef's exact case: 6 sessions dispatched with
+    concurrency=3. All due times should be within ~90 s so chef sees
+    3 browsers launch in parallel (concurrency visible)."""
     from ghosttraffic.scheduler.planner import commit_plan
     from ghosttraffic.campaigns.schema import Campaign
     from unittest.mock import MagicMock
@@ -43,9 +41,9 @@ def test_6_sessions_all_fit_in_15_min_window(monkeypatch):
     assert n == 6, f"expected 6 jobs, got {n}"
     for j in enqueued_jobs:
         delta = j.due_epoch - now
-        assert 0 <= delta <= 16 * 60, (
+        assert 0 <= delta <= 95, (
             f"job due_epoch out of burst window: +{delta:.0f}s "
-            f"(expected 0-900s)"
+            f"(expected 0-90s so concurrency is visible)"
         )
 
 

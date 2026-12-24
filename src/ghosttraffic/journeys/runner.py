@@ -103,7 +103,12 @@ class JourneyRunner:
 
                 elif step.kind == StepKind.target:
                     if not self._on_target_host(actor, plan):
-                        await enter_direct(actor, url=plan.steps[0].payload["target_url"])
+                        entry_step = self._entry_step(plan)
+                        if entry_step is not None:
+                            await enter_direct(
+                                actor,
+                                url=entry_step.payload["target_url"],
+                            )
                     dwelled = await on_target(
                         actor,
                         min_seconds=step.payload["min_seconds"],
@@ -254,10 +259,22 @@ class JourneyRunner:
             trimmed = {k: v for k, v in kwargs.items() if k in accepted}
             return await fn(actor, **trimmed)
 
+    def _entry_step(self, plan: JourneyPlan):
+        """Return the entry step from a plan — safe lookup after
+        warmup/ref_hop were moved before entry in v0.12.36. Returns
+        None if no entry step found (shouldn't happen in practice)."""
+        for s in plan.steps:
+            if s.kind == StepKind.entry:
+                return s
+        return None
+
     def _on_target_host(self, actor: Actor, plan: JourneyPlan) -> bool:
         try:
             host = actor.page.url.split("/")[2]
-            return plan.steps[0].payload["target_hostname"] in host
+            entry = self._entry_step(plan)
+            if entry is None:
+                return False
+            return entry.payload["target_hostname"] in host
         except Exception:
             return False
 

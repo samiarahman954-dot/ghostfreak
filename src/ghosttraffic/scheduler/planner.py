@@ -106,11 +106,18 @@ def commit_plan(campaign: Campaign, *, target_sessions: int,
     # hourly distribution across the geo's waking hours — essential
     # for CPM and detection safety at scale.
     if len(rows) <= 20:
-        # Random burst within a 15-min window (not evenly spaced
-        # metronome). Each session picks a random second in the window;
-        # detectors can't learn "chef's bot always runs every 3 min".
+        # Small test burst: all sessions due within the next ~90 s so
+        # chef's configured concurrency is visible (if concurrency=3,
+        # chef sees 3 browsers launch together). Previous "spread
+        # across 15 min" hid concurrency because only 1 session was
+        # due at any moment.
+        #
+        # 5-30 s per-session jitter still keeps the start times varied
+        # — so detectors don't see N perfectly-synced sessions from
+        # one subnet — without stretching the batch so long that
+        # workers idle between jobs.
         for r in rows:
-            r["due_epoch"] = now + 10 + rng.uniform(0, 15 * 60 - 10)
+            r["due_epoch"] = now + rng.uniform(5, 90)
     else:
         earliest = min(r["due_epoch"] for r in rows)
         if earliest > now + 60 or earliest < now - 3600:
