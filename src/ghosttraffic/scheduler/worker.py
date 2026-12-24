@@ -156,7 +156,14 @@ class Worker:
                 log.info("campaign %s paused by guard — dropping job",
                          job.campaign_id)
                 return False
-            if state.cooldown_until and state.cooldown_until > now:
+            # SQLite drops tz from DateTime(timezone=True) columns, so
+            # cooldown_until comes back naive even though we wrote it
+            # tz-aware. Treat a naive value as UTC so the comparison
+            # with our tz-aware `now` works on every DB backend.
+            cd = state.cooldown_until
+            if cd is not None and cd.tzinfo is None:
+                cd = cd.replace(tzinfo=timezone.utc)
+            if cd and cd > now:
                 log.info("campaign %s in fail-cooldown until %s",
                          job.campaign_id, state.cooldown_until)
                 return False
