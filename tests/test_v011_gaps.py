@@ -161,11 +161,13 @@ def test_seed_if_needed_seeds_eligible():
 
 # ─── db backup ───────────────────────────────────────────────────────
 def test_db_backup_non_sqlite_noop(monkeypatch):
-    import ghosttraffic.config as cfg
-    monkeypatch.setattr(cfg.settings, "database_url",
-                        "postgresql://user:pass@host/db")
-    from ghosttraffic.db.backup import make_backup
-    assert make_backup() is None
+    # Patch the predicate directly: another test earlier in the suite
+    # may have mutated cfg.settings.database_url back to a sqlite URL
+    # without using monkeypatch, so setattr on the shared singleton
+    # isn't reliable. _is_sqlite is the only thing make_backup reads.
+    from ghosttraffic.db import backup as bk
+    monkeypatch.setattr(bk, "_is_sqlite", lambda: False)
+    assert bk.make_backup() is None
 
 
 def test_db_backup_list_returns_list():

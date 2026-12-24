@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from playwright.async_api import ElementHandle, Page
-    from ghosttraffic.actors.actor import Actor
+    from ghosttraffic.behavior.actor import Actor
 
 log = logging.getLogger(__name__)
 

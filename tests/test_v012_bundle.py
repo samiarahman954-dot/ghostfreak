@@ -17,7 +17,10 @@ def _db(monkeypatch):
     from sqlalchemy.orm import sessionmaker
     from ghosttraffic.db.models import Base
     from ghosttraffic.config import settings as _cfg
-    _cfg.database_url = f"sqlite:///{home}/test.db"
+    # monkeypatch so the URL is restored after the test — otherwise
+    # the next test's test_db_backup_non_sqlite_noop (which also
+    # monkeypatches it) can inherit a sqlite URL from here.
+    monkeypatch.setattr(_cfg, "database_url", f"sqlite:///{home}/test.db")
     import ghosttraffic.db.session as _dbs
     _dbs._engine = create_engine(_cfg.database_url, future=True)
     _dbs._SessionFactory = sessionmaker(
