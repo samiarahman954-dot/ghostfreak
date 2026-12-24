@@ -48,6 +48,24 @@ class JourneyRunner:
                                 actor.page, step.label, RuntimeError("entry failed")
                             )
                         return result
+                    # Check if we hit a block / challenge page. If the
+                    # entry source (e.g. Reddit) blocked us, bail fast
+                    # instead of dwelling 90-300s on a challenge page.
+                    from ghosttraffic.behavior.block_detector import detect_block
+                    block_reason = await detect_block(actor.page)
+                    if block_reason and step.payload["method"] != "direct":
+                        # Try direct fallback — same target URL, no referrer.
+                        ok = await enter_direct(
+                            actor, url=step.payload["target_url"]
+                        )
+                        if ok:
+                            block_reason = await detect_block(actor.page)
+                    if block_reason:
+                        result.error = f"blocked: {block_reason}"
+                        if self.trace:
+                            self.trace.step(step.label, "err",
+                                             {"block": block_reason})
+                        return result
                     if self.trace:
                         self.trace.step(step.label, "ok",
                                          {"method": step.payload["method"]})

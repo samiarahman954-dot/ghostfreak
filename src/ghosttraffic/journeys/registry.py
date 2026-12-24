@@ -44,7 +44,11 @@ SOURCES: dict[str, SourceSpec] = {
     "tiktok":           SourceSpec("tiktok",           6.0, trust_tier="A",
                                    device_filter=frozenset({"mobile"})),
     "twitter":          SourceSpec("twitter",          4.0, trust_tier="A"),
-    "reddit":           SourceSpec("reddit",           4.0, trust_tier="A"),
+    # Reddit has strict Cloudflare bot detection — most residential
+    # proxy IPs trigger the "blocked by network security" page.
+    # Weight dropped from 4.0 to 1.0 so it's rarely picked; still
+    # kept non-zero in case a profile IP happens to pass its check.
+    "reddit":           SourceSpec("reddit",           1.0, trust_tier="A"),
     "pinterest":        SourceSpec("pinterest",        2.5, trust_tier="A"),
     # B-tier: messaging / dark social
     "whatsapp":         SourceSpec("whatsapp",         2.5, trust_tier="B"),
