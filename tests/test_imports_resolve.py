@@ -15,7 +15,10 @@ import pytest
 def _walk(root: pathlib.Path):
     for p in root.rglob("*.py"):
         try:
-            yield p, ast.parse(p.read_text())
+            # Explicit UTF-8: on Windows read_text() defaults to cp1252,
+            # which breaks on any non-ASCII byte in our source (e.g. em
+            # dashes in docstrings).
+            yield p, ast.parse(p.read_text(encoding="utf-8"))
         except SyntaxError:
             continue
 
