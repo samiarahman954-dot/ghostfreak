@@ -96,8 +96,22 @@ _STEALTH_TEMPLATE = r"""
 
   // ---- navigator.userAgentData (Client Hints JS API) ----------------------
   // Must match Sec-CH-UA headers injected by the Python side so SSR vs CSR
-  // detection sees the same brand set.
+  // detection sees the same brand set. For Safari/iOS/Firefox profiles,
+  // PROFILE.ua_data is null — real Safari/Firefox browsers DO NOT expose
+  // this API at all. Chromium's native implementation returns
+  // "Chromium 161, Not;A=Brand 24" which is a dead giveaway under Safari
+  // UA (SitePulse flagged this on lemoratex.com). Delete the property
+  // entirely so detectors see `navigator.userAgentData === undefined`.
   try {
+    if (!PROFILE.ua_data) {
+      try {
+        Object.defineProperty(Navigator.prototype, 'userAgentData', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      try { delete Navigator.prototype.userAgentData; } catch(e){}
+      try { delete navigator.userAgentData; } catch(e){}
+    }
     if (PROFILE.ua_data) {
       const data = PROFILE.ua_data;
       const highEntropy = {
