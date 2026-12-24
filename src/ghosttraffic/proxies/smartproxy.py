@@ -18,7 +18,13 @@ from ghosttraffic.proxies.models import ProxyEndpoint
 # dashboard (Proxy Generator) outputs that exact format, and the .com
 # gateway rejects .net credentials with 407. Chef can override both
 # host and port via SMARTPROXY_HOST / SMARTPROXY_PORT env in .env.
-SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "us.smartproxy.net")
+# Default to the "Smart Region" global gateway — SmartProxy's own
+# router picks the best PoP based on the area-{CC} param embedded in
+# the username. Chef's dashboard Smart Region output and the
+# APIFuseHQ SDK both confirm this exact host. Region-specific
+# variants (us., eu., asia., america.) also exist; chef can switch
+# via SMARTPROXY_HOST if their plan locks to a region.
+SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "proxy.smartproxy.net")
 SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "3120"))
 
 SMARTPROXY_COUNTRIES = frozenset({
