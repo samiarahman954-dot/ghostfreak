@@ -88,16 +88,22 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.12.12</div>
+          <div className="text-xs text-slate-500 mt-6">v0.12.13</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
-          {tab === 'dash' && <Dashboard />}
-          {tab === 'camp' && <Campaigns />}
-          {tab === 'prof' && <Profiles />}
-          {tab === 'traces' && <Traces />}
-          {tab === 'logs' && <Logs />}
-          {tab === 'set' && <Settings />}
-          {tab === 'debug' && <Debug />}
+          {/* All tabs stay mounted — toggle visibility with CSS.
+              Previously each tab unmounted when chef switched away,
+              which silently dropped every unsaved form field (campaign
+              edits, filter state, typed inputs) — chef's exact complaint.
+              Keeping components mounted preserves useState across tab
+              switches at the cost of a one-time initial render per tab. */}
+          <div style={{ display: tab === 'dash'   ? 'block' : 'none' }}><Dashboard /></div>
+          <div style={{ display: tab === 'camp'   ? 'block' : 'none' }}><Campaigns /></div>
+          <div style={{ display: tab === 'prof'   ? 'block' : 'none' }}><Profiles /></div>
+          <div style={{ display: tab === 'traces' ? 'block' : 'none' }}><Traces /></div>
+          <div style={{ display: tab === 'logs'   ? 'block' : 'none' }}><Logs /></div>
+          <div style={{ display: tab === 'set'    ? 'block' : 'none' }}><Settings /></div>
+          <div style={{ display: tab === 'debug'  ? 'block' : 'none' }}><Debug /></div>
         </main>
       </div>
       {wizardChecked && wizardOpen && (
