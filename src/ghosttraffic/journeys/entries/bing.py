@@ -4,6 +4,7 @@ import random
 from urllib.parse import urlparse
 
 from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.journeys.entries._base import safe_goto
 from ghosttraffic.behavior.timing import micro_pause_ms
 
 
@@ -14,7 +15,7 @@ async def enter_via_bing(actor: Actor, *, keyword: str,
                           **_: object) -> bool:
     rng = rng or random.Random()
     await actor.page.goto("https://www.bing.com/",
-                           wait_until="domcontentloaded", timeout=45_000)
+                           wait_until="domcontentloaded", timeout=75_000)
 
     typed = await actor.type_into('input[name="q"]', keyword)
     if not typed:

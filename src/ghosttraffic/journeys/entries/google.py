@@ -4,6 +4,7 @@ import random
 from urllib.parse import urlparse
 
 from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.journeys.entries._base import safe_goto
 from ghosttraffic.behavior.timing import micro_pause_ms
 
 
@@ -17,7 +18,7 @@ async def enter_via_google(actor: Actor, *, keyword: str,
                       "AU": "com.au", "DE": "de"}
     tld = tld_by_country.get(actor.profile.geo_country, "com")
     url = f"https://www.google.{tld}/?hl={actor.profile.languages[0]}"
-    await actor.page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+    await safe_goto(actor.page, url, timeout_ms=75_000)
 
     consent_sel = ('button:has-text("Accept all"),'
                    'button:has-text("Alle akzeptieren"),'

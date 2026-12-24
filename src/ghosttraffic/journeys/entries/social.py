@@ -3,6 +3,7 @@ from __future__ import annotations
 import random
 
 from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.journeys.entries._base import safe_goto
 from ghosttraffic.behavior.timing import micro_pause_ms
 
 SOCIAL_SEEDS = (
@@ -19,7 +20,7 @@ async def enter_via_social(actor: Actor, *, target_url: str,
     rng = rng or random.Random()
     seed = rng.choice(SOCIAL_SEEDS)
     try:
-        await actor.page.goto(seed, wait_until="domcontentloaded", timeout=45_000)
+        await safe_goto(actor.page, seed, timeout_ms=75_000)
     except Exception:
         return False
 

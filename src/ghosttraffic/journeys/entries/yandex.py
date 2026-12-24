@@ -5,7 +5,7 @@ import random
 from ghosttraffic.behavior.actor import Actor
 from ghosttraffic.behavior.timing import micro_pause_ms
 from ghosttraffic.journeys.entries._base import (
-    click_first_matching_link, dismiss_consent,
+    click_first_matching_link, dismiss_consent, safe_goto,
 )
 
 
@@ -15,7 +15,7 @@ async def enter_via_yandex(actor: Actor, *, keyword: str,
                             **_: object) -> bool:
     rng = rng or random.Random()
     url = "https://ya.ru/" if actor.profile.geo_country == "RU" else "https://yandex.com/"
-    await actor.page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+    await safe_goto(actor.page, url, timeout_ms=75_000)
     await dismiss_consent(actor.page)
 
     if not await actor.type_into('input[name="text"], input#text', keyword):

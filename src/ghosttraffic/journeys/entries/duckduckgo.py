@@ -4,7 +4,7 @@ import random
 
 from ghosttraffic.behavior.actor import Actor
 from ghosttraffic.behavior.timing import micro_pause_ms
-from ghosttraffic.journeys.entries._base import click_first_matching_link
+from ghosttraffic.journeys.entries._base import click_first_matching_link, safe_goto
 
 
 async def enter_via_duckduckgo(actor: Actor, *, keyword: str,
@@ -13,7 +13,7 @@ async def enter_via_duckduckgo(actor: Actor, *, keyword: str,
                                 **_: object) -> bool:
     rng = rng or random.Random()
     await actor.page.goto("https://duckduckgo.com/",
-                           wait_until="domcontentloaded", timeout=45_000)
+                           wait_until="domcontentloaded", timeout=75_000)
     if not await actor.type_into('input#search_form_input_homepage, input[name="q"]',
                                   keyword):
         return False

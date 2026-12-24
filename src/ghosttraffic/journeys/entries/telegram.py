@@ -3,6 +3,7 @@ from __future__ import annotations
 import random
 
 from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.journeys.entries._base import safe_goto
 
 
 async def enter_via_telegram(actor: Actor, *, target_url: str,
@@ -13,6 +14,6 @@ async def enter_via_telegram(actor: Actor, *, target_url: str,
     blank referer, correct UA."""
     rng = rng or random.Random()
     await actor.page.goto(target_url, referer="",
-                           wait_until="domcontentloaded", timeout=45_000)
+                           wait_until="domcontentloaded", timeout=75_000)
     await actor.page.wait_for_timeout(rng.randint(300, 800))
     return True

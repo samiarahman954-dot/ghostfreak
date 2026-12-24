@@ -13,8 +13,47 @@ async def goto_with_referrer(page: Page, url: str, referrer: str,
                               timeout_ms: int = 45_000) -> None:
     """Navigate with Playwright's `referer` kwarg so the page sees the exact
     Referer header + `document.referrer` value we want."""
-    await page.goto(url, referer=referrer, wait_until="domcontentloaded",
-                    timeout=timeout_ms)
+    await safe_goto(page, url, timeout_ms=timeout_ms, referer=referrer)
+
+
+async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
+                     referer: str | None = None) -> bool:
+    """Robust goto that handles slow residential proxies without failing
+    the whole session on the first hiccup. Strategy:
+      1. Try wait_until="domcontentloaded" with the caller's timeout.
+      2. On timeout, if the page committed ANY URL (not about:blank),
+         assume the HTML started arriving and proceed — the entry
+         function's own scroll / click will wait for selectors as needed.
+      3. Otherwise retry once with wait_until="commit" which only waits
+         for the first byte, then give the page a brief settle window.
+    Returns True on success, False if both attempts failed. Entry
+    functions should treat False as "pick another entry source"."""
+    import asyncio as _aio
+    from playwright.async_api import TimeoutError as PwTimeout
+    kwargs = {"wait_until": "domcontentloaded", "timeout": timeout_ms}
+    if referer:
+        kwargs["referer"] = referer
+    try:
+        await page.goto(url, **kwargs)
+        return True
+    except PwTimeout:
+        # Did the navigation at least commit?
+        try:
+            if page.url and page.url != "about:blank" \
+                       and not page.url.startswith("chrome-error:"):
+                return True
+        except Exception:
+            pass
+    # One retry with the loosest wait so SmartProxy's slow handshake
+    # doesn't kill the whole session.
+    try:
+        kwargs["wait_until"] = "commit"
+        kwargs["timeout"] = max(timeout_ms, 30_000)
+        await page.goto(url, **kwargs)
+        await _aio.sleep(2.0)   # let the first chunk of HTML paint
+        return True
+    except Exception:
+        return False
 
 
 async def dismiss_consent(page: Page, extra_text: list[str] | None = None) -> bool:
