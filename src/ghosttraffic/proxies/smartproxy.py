@@ -7,8 +7,14 @@ from ghosttraffic.proxies.base import ProxyProvider
 from ghosttraffic.proxies.models import ProxyEndpoint
 
 
-SMARTPROXY_HOST = "gate.smartproxy.com"
-SMARTPROXY_PORT = 10000
+# SmartProxy rebranded to Decodo late 2024. New sub-accounts
+# authenticate against gate.decodo.com:7000, not the old
+# gate.smartproxy.com:10000 — that gateway only answers for legacy
+# accounts and returns 407 Proxy Authentication Required for every
+# new one. Chef can override via env var if their account is still on
+# the legacy gateway: set SMARTPROXY_HOST + SMARTPROXY_PORT in .env.
+SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "gate.decodo.com")
+SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "7000"))
 
 SMARTPROXY_COUNTRIES = frozenset({
     "US", "GB", "CA", "AU", "DE", "FR", "IT", "ES", "NL", "SE",
@@ -43,9 +49,14 @@ class SmartProxyProvider(ProxyProvider):
         parts.append(f"session-{token}")
         parts.append(f"sessionduration-{mins}")
         username = "-".join(parts)
+        # Read host/port at mint time so chef's SMARTPROXY_HOST /
+        # SMARTPROXY_PORT override in .env is picked up immediately
+        # after Save, without needing a backend restart.
+        host = os.environ.get("SMARTPROXY_HOST", SMARTPROXY_HOST)
+        port = int(os.environ.get("SMARTPROXY_PORT", SMARTPROXY_PORT))
         return ProxyEndpoint(
             provider=self.name, scheme="http",
-            host=SMARTPROXY_HOST, port=SMARTPROXY_PORT,
+            host=host, port=port,
             username=username, password=self._pw,
             sticky_token=token, country=country, city=city,
             ttl_seconds=ttl_seconds,
