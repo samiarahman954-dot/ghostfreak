@@ -71,6 +71,11 @@ export const api = {
   schedPreflight: () => j<any>('/scheduler/preflight'),
   flowVerify: () => j<any>('/flow/verify'),
   flowRecent: (limit = 10) => j<any>(`/flow/recent-sessions?limit=${limit}`),
+  testProxy: (provider: string, country = 'US') =>
+    j<any>('/settings/test-proxy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, country })
+    }),
   schedStatus: () => j<any>('/scheduler/status'),
   guardSweep: () => j<any>('/guard/sweep', { method: 'POST' }),
   guardStatus: () => j<any>('/guard/status'),

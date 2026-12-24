@@ -244,6 +244,64 @@ def post_settings(upd: SettingsUpdate) -> dict:
             "written_keys": [k for k in upd.values if k != "***"]}
 
 
+class ProxyTestRequest(BaseModel):
+    provider: str   # "packetstream" | "iproyal" | "brightdata" | "oxylabs" | "smartproxy"
+    country: str = "US"
+
+
+@settings_router.post("/test-proxy")
+@_safe
+def test_proxy(req: ProxyTestRequest) -> dict:
+    """Chef clicks 'Test connection' in Settings → this mints one proxy
+    URL using the stored creds for the chosen provider, fetches an IP
+    probe through it, and returns a diagnosis chef can act on (success
+    with IP+country+ISP, or the specific error — 407 auth, 403 banned,
+    timeout). Without this, the only feedback on bad creds is a cryptic
+    canary_fail line buried in Debug. 15s max."""
+    import importlib
+    from ghosttraffic.proxies.canary import verify as _verify
+    provider_name = (req.provider or "").lower().strip()
+    mapping = {
+        "packetstream": ("ghosttraffic.proxies.packetstream", "PacketStreamProvider"),
+        "iproyal":      ("ghosttraffic.proxies.iproyal",      "IPRoyalProvider"),
+        "brightdata":   ("ghosttraffic.proxies.brightdata",   "BrightDataProvider"),
+        "oxylabs":      ("ghosttraffic.proxies.oxylabs",      "OxylabsProvider"),
+        "smartproxy":   ("ghosttraffic.proxies.smartproxy",   "SmartProxyProvider"),
+    }
+    if provider_name not in mapping:
+        return {"ok": False, "error": f"unknown provider: {req.provider}"}
+    mod_name, cls_name = mapping[provider_name]
+    try:
+        mod = importlib.import_module(mod_name)
+        provider = getattr(mod, cls_name)()
+    except Exception as e:
+        return {"ok": False, "error": f"provider init failed: "
+                                        f"{type(e).__name__}: {e}"}
+    try:
+        endpoint = provider.mint(req.country, city=None,
+                                  session_token="test_connection")
+    except Exception as e:
+        return {"ok": False, "provider": provider_name,
+                "error": f"mint failed (credentials missing?): "
+                          f"{type(e).__name__}: {e}"}
+    try:
+        res = _verify(endpoint, expected_country=req.country)
+    except Exception as e:
+        return {"ok": False, "provider": provider_name,
+                "error": f"probe crashed: {type(e).__name__}: {e}"}
+    return {
+        "ok": bool(res.ok),
+        "provider": provider_name,
+        "expected_country": req.country,
+        "ip": res.ip,
+        "actual_country": res.country,
+        "city": res.city,
+        "isp": res.isp,
+        "asn": res.asn,
+        "issues": res.issues,
+    }
+
+
 @settings_router.get("/readiness")
 @_safe
 def readiness() -> dict:

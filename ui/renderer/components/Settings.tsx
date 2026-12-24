@@ -215,6 +215,12 @@ export function Settings() {
               </label>
             ))}
           </div>
+          {/* Test connection row: only for the proxy credentials group,
+              so chef can confirm the username/password actually work
+              against the live provider before trying to run a session. */}
+          {g.title.startsWith('Residential proxy') && (
+            <ProxyTesters values={values} dirty={dirty} />
+          )}
         </div>
       ))}
 
@@ -329,5 +335,92 @@ function HelpBadge({ text }: { text: string }) {
         {text}
       </span>
     </span>
+  );
+}
+
+
+// Chef's Test Connection widget. For each provider whose username and
+// password are both filled (or saved as ***), chef can click Test and
+// get back the live IP, country and ISP seen through that proxy, or
+// the specific error (407 wrong credentials, 403 banned, timeout).
+// Needs savings persisted first — otherwise backend tests old values.
+function ProxyTesters({ values, dirty }:
+                      { values: Record<string, string>; dirty: boolean }) {
+  const { push } = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [results, setResults] = useState<Record<string, any>>({});
+  const providers = [
+    { name: 'packetstream', label: 'PacketStream' },
+    { name: 'iproyal',      label: 'IPRoyal' },
+    { name: 'brightdata',   label: 'BrightData' },
+    { name: 'oxylabs',      label: 'Oxylabs' },
+    { name: 'smartproxy',   label: 'SmartProxy' },
+  ];
+  const ready = (name: string) => {
+    const u = values[name.toUpperCase() + '_USERNAME'] || '';
+    const p = values[name.toUpperCase() + '_PASSWORD'] || '';
+    return u.length > 0 && p.length > 0;
+  };
+  async function test(name: string) {
+    if (dirty) {
+      push('info', 'Save your changes first — test runs against the saved creds.');
+      return;
+    }
+    setBusy(name);
+    try {
+      const r = await runAction(push, `Test ${name}`,
+                  () => api.testProxy(name, 'US'), { silent: true });
+      if (r) {
+        setResults(prev => ({ ...prev, [name]: r }));
+        if (r.ok) {
+          push('ok', `${name}: ${r.ip} (${r.actual_country || '?'}) — `
+                    + `${r.isp || 'unknown ISP'}`);
+        } else {
+          push('err', `${name}: ${r.error
+            || (r.issues && r.issues.join('; '))
+            || 'failed'}`);
+        }
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <div className="border-t border-slate-700 pt-3 mt-3 space-y-2">
+      <div className="text-xs text-slate-400">
+        Test connection — mint one IP through each provider and show
+        what it returned. Run this after Save to verify the credentials.
+      </div>
+      <div className="grid grid-cols-5 gap-2">
+        {providers.map(p => {
+          const r = results[p.name];
+          const canTest = ready(p.name);
+          return (
+            <div key={p.name} className="space-y-1">
+              <button className={'btn-ghost w-full text-xs ' +
+                      (canTest ? '' : 'opacity-40 cursor-not-allowed')}
+                disabled={!canTest || busy === p.name}
+                onClick={() => test(p.name)}
+                title={canTest
+                  ? `Open a probe through ${p.label} and check the IP, country and ISP it returned.`
+                  : `Fill ${p.label} username AND password first, then Save.`}>
+                {busy === p.name ? 'Testing…' : `Test ${p.label}`}
+              </button>
+              {r && (
+                <div className={'text-[10px] p-1 rounded ' +
+                    (r.ok ? 'bg-emerald-950 text-emerald-200'
+                          : 'bg-red-950 text-red-200')}>
+                  {r.ok
+                    ? <>✓ {r.ip}<br/>{r.actual_country || '?'} · {r.isp
+                        ? r.isp.slice(0, 20) : ''}</>
+                    : <>✗ {(r.error || (r.issues && r.issues[0])
+                           || 'failed').slice(0, 80)}</>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }

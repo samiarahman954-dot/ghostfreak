@@ -90,7 +90,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.12.16</div>
+          <div className="text-xs text-slate-500 mt-6">v0.12.17</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {/* All tabs stay mounted — toggle visibility with CSS.
