@@ -39,8 +39,44 @@ class JourneyRunner:
             try:
                 if step.kind == StepKind.entry:
                     ok = await self._do_entry(actor, step.payload)
-                    if not ok and step.payload["method"] != "direct":
-                        ok = await enter_direct(actor, url=step.payload["target_url"])
+                    from ghosttraffic.behavior.block_detector import detect_block
+                    block_reason = (await detect_block(actor.page)) if ok else None
+
+                    # Random retry chain — if the first entry fails or
+                    # hits a block, pick a DIFFERENT random entry from
+                    # a shuffled pool (not a fixed Google→Bing→Yahoo
+                    # chain, which would be a detectable pattern).
+                    # Direct is only used as the absolute last resort
+                    # so chef's traffic keeps real referrers on the
+                    # majority of sessions.
+                    if (not ok or block_reason) and step.payload["method"] != "direct":
+                        retry_pool = ["google", "bing", "yahoo",
+                                      "duckduckgo", "twitter", "pinterest"]
+                        if step.payload["method"] in retry_pool:
+                            retry_pool.remove(step.payload["method"])
+                        self._rng.shuffle(retry_pool)
+                        used_method = step.payload["method"]
+                        # Try up to 2 other random entries before direct.
+                        for alt in retry_pool[:2]:
+                            alt_payload = dict(step.payload)
+                            alt_payload["method"] = alt
+                            ok = await self._do_entry(actor, alt_payload)
+                            if ok:
+                                block_reason = await detect_block(actor.page)
+                                if not block_reason:
+                                    used_method = alt
+                                    break
+                                ok = False
+                        if not ok or block_reason:
+                            # True last resort — direct, no referrer.
+                            ok = await enter_direct(
+                                actor, url=step.payload["target_url"]
+                            )
+                            if ok:
+                                block_reason = await detect_block(actor.page)
+                                used_method = "direct"
+                        step.payload["method_used"] = used_method
+
                     if not ok:
                         result.error = f"entry failed: {step.label}"
                         if self.trace:
@@ -48,18 +84,6 @@ class JourneyRunner:
                                 actor.page, step.label, RuntimeError("entry failed")
                             )
                         return result
-                    # Check if we hit a block / challenge page. If the
-                    # entry source (e.g. Reddit) blocked us, bail fast
-                    # instead of dwelling 90-300s on a challenge page.
-                    from ghosttraffic.behavior.block_detector import detect_block
-                    block_reason = await detect_block(actor.page)
-                    if block_reason and step.payload["method"] != "direct":
-                        # Try direct fallback — same target URL, no referrer.
-                        ok = await enter_direct(
-                            actor, url=step.payload["target_url"]
-                        )
-                        if ok:
-                            block_reason = await detect_block(actor.page)
                     if block_reason:
                         result.error = f"blocked: {block_reason}"
                         if self.trace:
@@ -68,7 +92,9 @@ class JourneyRunner:
                         return result
                     if self.trace:
                         self.trace.step(step.label, "ok",
-                                         {"method": step.payload["method"]})
+                                         {"method": step.payload.get(
+                                             "method_used",
+                                             step.payload["method"])})
 
                 elif step.kind == StepKind.warmup:
                     await browse_decoys(actor, n=step.payload["n"], rng=self._rng)

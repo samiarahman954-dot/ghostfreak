@@ -84,6 +84,7 @@ def commit_plan(campaign: Campaign, *, target_sessions: int,
     import time as _time
 
     q = queue or JobQueue()
+    rng = rng or random.Random()
     rows = plan_day(campaign, target_sessions=target_sessions,
                      date=date, rng=rng)
     if not rows:
@@ -105,12 +106,11 @@ def commit_plan(campaign: Campaign, *, target_sessions: int,
     # hourly distribution across the geo's waking hours — essential
     # for CPM and detection safety at scale.
     if len(rows) <= 20:
-        burst_end = now + 15 * 60
-        for i, r in enumerate(rows):
-            # Even spread across 15 min, +10 s baseline so the first
-            # one has time to pick up.
-            frac = i / max(1, len(rows) - 1)
-            r["due_epoch"] = now + 10 + frac * (burst_end - now - 10)
+        # Random burst within a 15-min window (not evenly spaced
+        # metronome). Each session picks a random second in the window;
+        # detectors can't learn "chef's bot always runs every 3 min".
+        for r in rows:
+            r["due_epoch"] = now + 10 + rng.uniform(0, 15 * 60 - 10)
     else:
         earliest = min(r["due_epoch"] for r in rows)
         if earliest > now + 60 or earliest < now - 3600:

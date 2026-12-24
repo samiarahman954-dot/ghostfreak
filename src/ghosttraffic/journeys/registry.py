@@ -63,7 +63,12 @@ SOURCES: dict[str, SourceSpec] = {
     "push":             SourceSpec("push",             2.0, trust_tier="D"),
     "bookmark":         SourceSpec("bookmark",         1.5, trust_tier="D"),
     # F-tier: raw direct — kept small on purpose
-    "direct":           SourceSpec("direct",           4.0, trust_tier="F"),
+    # Dropped from 4.0 to 1.0 — direct-entry traffic has NO referrer
+    # which flags sessions as "Direct / Unknown" in analytics. Low
+    # organic / high direct ratio is a bot signature. Random retry
+    # pool in runner.py already uses other sources as fallback, so
+    # direct is only picked as a true last resort.
+    "direct":           SourceSpec("direct",           1.0, trust_tier="F"),
     # legacy "social" bucket (dispatches to a social sub-source)
     "social":           SourceSpec("social",           0.0, trust_tier="A"),
 }
@@ -108,14 +113,22 @@ def sample_entry(profile_geo: str, profile_device: str,
         if merged:
             eligible = merged
 
-    total = sum(eligible.values())
+    # Per-pick ±20% jitter on each weight so the aggregate distribution
+    # over many sessions never hits the exact same ratio — a fixed
+    # "35% Google / 15% Bing" mix is a learnable pattern. Variance
+    # keeps the mean roughly in the default distribution, but no two
+    # sampling bursts land identical.
+    jittered = {sid: max(0.01, w * (1.0 + rng.uniform(-0.2, 0.2)))
+                for sid, w in eligible.items()}
+
+    total = sum(jittered.values())
     if total <= 0:
         return "direct"
 
     x = rng.random() * total
     acc = 0.0
-    for sid, w in eligible.items():
+    for sid, w in jittered.items():
         acc += w
         if x <= acc:
             return sid
-    return list(eligible.keys())[-1]
+    return list(jittered.keys())[-1]
