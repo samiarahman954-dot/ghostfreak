@@ -248,6 +248,38 @@ export function Campaigns() {
                     }} />
                 </td>
                 <td className="text-right space-x-2">
+                  <button className="btn-ghost"
+                    title="Load this campaign into the Create form above. Edit fields then click Save — the campaign is overwritten (same ID)."
+                    onClick={() => {
+                      setForm({
+                        id: c.id,
+                        name: c.name ?? '',
+                        target_url: c.target_url ?? '',
+                        target_urls_extra: (c.target_urls_extra ?? []).join('\n'),
+                        target_keywords: (c.target_keywords ?? c.keywords ?? []).join(', '),
+                        smartlink_url: c.smartlink_url ?? '',
+                        smartlink_selector: c.smartlink_selector ?? '',
+                        smartlink_click_probability:
+                          c.smartlink_click_probability ?? 0.15,
+                        adsterra_placement_ids:
+                          (c.adsterra_placement_ids ?? []).join(','),
+                        target_dwell_seconds_min:
+                          c.target_dwell_seconds_min ?? c.dwell_seconds_min ?? 90,
+                        target_dwell_seconds_max:
+                          c.target_dwell_seconds_max ?? c.dwell_seconds_max ?? 300,
+                        daily_session_cap: c.daily_session_cap ?? '',
+                        daily_revenue_cap: c.daily_revenue_cap ?? '',
+                        referrer_chain_depth: c.referrer_chain_depth ?? 0,
+                        tab_switch_probability: c.tab_switch_probability ?? 0.15,
+                        revisit_schedule_days:
+                          (c.revisit_schedule_days ?? []).join(','),
+                        view_only_mode: c.view_only_mode ?? false,
+                      });
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                      push('ok', `Loaded "${c.id}" into form — edit then Save to overwrite.`);
+                    }}>
+                    Edit
+                  </button>
                   <button className="btn-ghost" onClick={() => plan(c.id)}
                     title="Enqueue N session jobs for today. Queue drains when Dashboard shows Start.">
                     Plan day
