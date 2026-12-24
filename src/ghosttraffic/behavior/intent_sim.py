@@ -117,10 +117,15 @@ async def browse_additional_pages(actor: "Actor", *,
         target_href = rng.choice(fresh)
         visited_hrefs.add(target_href)
 
+        # Use popad-aware click so sites that intercept the first link
+        # click with a popunder still deliver the impression AND the
+        # navigation. Falls back to page.goto on sites with no popad.
         try:
-            await actor.page.goto(target_href,
-                                   wait_until="domcontentloaded",
-                                   timeout=20_000)
+            from ghosttraffic.behavior.popad_nav import click_anchor_by_href
+            ok = await click_anchor_by_href(actor, target_href, rng=rng)
+            if not ok:
+                log.info("intent_sim: nav failed to %s", target_href)
+                continue
         except Exception as e:
             log.info("intent_sim: skip %s (%s)", target_href, e)
             continue

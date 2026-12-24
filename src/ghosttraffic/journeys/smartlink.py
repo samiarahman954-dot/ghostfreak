@@ -19,8 +19,14 @@ async def click_smartlink(actor: Actor, *, selector: str | None,
                 return False
             await el.scroll_into_view_if_needed(timeout=5_000)
             await actor.page.wait_for_timeout(rng.uniform(700, 1800))
-            clicked = await actor.click_element(selector)
-            if not clicked:
+            # Sponsor/smartlink buttons on monetized sites are a prime
+            # popad trigger — the first click fires the popunder, only
+            # the second click actually navigates. click_through_popad
+            # catches the popup (counts as impression) and retries.
+            from ghosttraffic.behavior.popad_nav import click_through_popad
+            ok = await click_through_popad(actor, el,
+                                             href_fallback=url, rng=rng)
+            if not ok:
                 return False
         except Exception:
             return False

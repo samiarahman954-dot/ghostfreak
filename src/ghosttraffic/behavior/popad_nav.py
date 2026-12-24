@@ -1,0 +1,135 @@
+"""Handle the two-click popad pattern that affiliate/content sites use.
+
+Many monetized sites intercept the first click on a link with a JS popad
+(pop-under ad) handler, then let the second click through. Our earlier
+nav primitive called `page.goto(href)` which skipped the click entirely,
+so the popad never fired — chef lost that impression.
+
+Flow this module implements:
+  1. Click the element (real click, same as a human).
+  2. Watch for a new page/popup in the context (the popunder).
+  3. If one opened, keep it (counts as impression), scroll briefly in
+     the popunder tab so it looks organic, then move on.
+  4. Check whether the original page's URL changed.
+  5. If not changed, click the element again — this time the popad
+     handler is saturated and the navigation goes through.
+  6. If still not changed, fall back to page.goto(href).
+
+All the waits have short timeouts so a missing popad never stalls the
+session, and any popup already open is closed cleanly on session end.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.async_api import ElementHandle, Page
+    from ghosttraffic.actors.actor import Actor
+
+log = logging.getLogger(__name__)
+
+
+async def _dwell_in_popunder(popup: "Page", rng: random.Random) -> None:
+    """Scroll a bit in the popunder so it logs real engagement, then
+    leave it open — the browser keeps it as a background tab. Any
+    error here is swallowed; we don't let popunder behavior break the
+    session."""
+    try:
+        await popup.wait_for_load_state("domcontentloaded", timeout=8_000)
+        for _ in range(rng.randint(1, 3)):
+            await popup.mouse.wheel(0, rng.uniform(200, 600))
+            await popup.wait_for_timeout(rng.uniform(600, 1500))
+    except Exception as e:
+        log.debug("popunder dwell: %r", e)
+
+
+async def click_through_popad(actor: "Actor", element: "ElementHandle", *,
+                                href_fallback: str | None = None,
+                                rng: random.Random | None = None) -> bool:
+    """Click an element, catching the double-click popad pattern.
+
+    Returns True if the original page actually navigated (or at least
+    the click resolved cleanly), False if we had to give up.
+    """
+    rng = rng or random.Random()
+    page = actor.page
+    context = page.context
+    url_before = page.url
+
+    async def _one_click() -> "Page | None":
+        """Click and return any popup that opened in the context."""
+        popup_task = asyncio.create_task(context.wait_for_event(
+            "page", timeout=4_000))
+        try:
+            await element.click(timeout=4_000, delay=rng.uniform(40, 120))
+        except Exception as e:
+            log.debug("popad click raised: %r", e)
+        try:
+            popup = await popup_task
+            return popup
+        except Exception:
+            # No popup — either nav happened or click was silently blocked.
+            return None
+
+    # Click #1 — expect popad to appear here.
+    popup1 = await _one_click()
+    if popup1:
+        await _dwell_in_popunder(popup1, rng)
+
+    # Give the page a moment to decide if it's navigating.
+    await page.wait_for_timeout(rng.uniform(1200, 2000))
+
+    if page.url != url_before:
+        return True   # first click already navigated (no popad site)
+
+    # Click #2 — popad handler is spent, this one should go through.
+    popup2 = await _one_click()
+    if popup2:
+        # Extra popad on the second click — unusual but not an error.
+        await _dwell_in_popunder(popup2, rng)
+    await page.wait_for_timeout(rng.uniform(1500, 2500))
+
+    if page.url != url_before:
+        return True
+
+    # Neither click navigated. Fall back to direct goto so the session
+    # still makes progress and we don't lose the article visit.
+    if href_fallback:
+        try:
+            await page.goto(href_fallback, wait_until="domcontentloaded",
+                             timeout=20_000)
+            return page.url != url_before
+        except Exception as e:
+            log.info("popad: goto fallback %s failed: %r",
+                     href_fallback, e)
+    return False
+
+
+async def click_anchor_by_href(actor: "Actor", href: str, *,
+                                rng: random.Random | None = None) -> bool:
+    """Convenience: find an <a href="..."> matching `href` on the current
+    page and click-through-popad it. Falls back to page.goto(href) if the
+    element isn't visible."""
+    rng = rng or random.Random()
+    page = actor.page
+    try:
+        # Escape double-quotes in href for the selector.
+        safe = href.replace('"', '\\"')
+        el = await page.query_selector(f'a[href="{safe}"]')
+        if el is None:
+            # Try partial-match for query strings sites tack on.
+            el = await page.query_selector(
+                f'a[href*="{safe.rsplit("?", 1)[0]}"]')
+        if el is None:
+            # No anchor → straight nav; no popad to catch.
+            await page.goto(href, wait_until="domcontentloaded",
+                             timeout=20_000)
+            return True
+        return await click_through_popad(
+            actor, el, href_fallback=href, rng=rng)
+    except Exception as e:
+        log.debug("click_anchor_by_href(%s): %r", href, e)
+        return False
