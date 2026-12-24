@@ -150,25 +150,40 @@ def _atomic_write(path: Path, content: str) -> None:
     # Windows file-lock retry: Defender / Search indexer briefly opens
     # the new tmp file for scanning, which makes os.replace() raise
     # PermissionError("The process cannot access the file because it is
-    # being used by another process."). Retry a few times with a short
-    # back-off so a single settings Save doesn't fail just because
-    # chef's AV got there first. 400ms total worst case.
+    # being used by another process."). Retry with growing backoff up
+    # to ~4s — chef's Defender scan has been seen to hold the file
+    # longer than our original 400ms window.
     import time
     last_err: Exception | None = None
-    for attempt in range(5):
+    delays = [0.05, 0.1, 0.2, 0.3, 0.5, 0.5, 0.5, 0.75, 1.0, 1.0]
+    for d in delays:
         try:
             os.replace(tmp, path)
             return
         except PermissionError as e:
             last_err = e
-            time.sleep(0.08)
-    # Give up — clean up the orphan tmp and raise the original error so
-    # chef sees why the save failed.
+            time.sleep(d)
+    # Last-ditch fallback: write the file in place instead of swapping.
+    # Not atomic, but the file does get the new contents, and chef's
+    # Save stops failing. Better than a hard error.
+    try:
+        path.write_text(content, encoding="utf-8")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return
+    except Exception:
+        pass
+    # Really gave up — clean up tmp and raise with a helpful hint.
     try:
         tmp.unlink()
     except OSError:
         pass
-    raise last_err  # type: ignore[misc]
+    hint = (" — Windows Defender is scanning " + str(path.name)
+            + ". Add " + str(path.parent)
+            + " to Defender exclusions, or edit the .env file manually.")
+    raise PermissionError(str(last_err) + hint)  # type: ignore[arg-type]
 
 
 def _mask(k: str, v: str) -> str:
