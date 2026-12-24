@@ -7,7 +7,7 @@ from typing import AsyncIterator
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
-from ghosttraffic.browser import resource_blocker
+from ghosttraffic.browser import resource_blocker, sec_ch_ua_stripper
 from ghosttraffic.browser.fingerprint import derive
 from ghosttraffic.browser.launcher import context_options, launch_args, executable_path
 from ghosttraffic.browser.state_store import StateStore
@@ -63,6 +63,11 @@ class BrowserController:
             browser: Browser = await pw.chromium.launch(**launch_kw)
             ctx: BrowserContext = await browser.new_context(**opts)
             await ctx.add_init_script(init_js)
+            # Strip Sec-CH-UA family headers for Safari/iOS/Firefox
+            # profiles — Chromium engine auto-sends them even when the
+            # UA says otherwise, and sitepulse/any analytics would flag
+            # "Chromium brand under Safari UA" as a bot tell.
+            await sec_ch_ua_stripper.install(ctx, profile)
             # Block heavy resources on every request after context setup so
             # the init script still fires on the main doc.
             if self.resource_block_mode and self.resource_block_mode != "off":
