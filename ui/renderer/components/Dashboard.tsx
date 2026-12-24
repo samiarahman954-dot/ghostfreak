@@ -89,6 +89,22 @@ export function Dashboard() {
           <span className="text-xs text-slate-500 ml-3">hover any control for help</span>
         </h1>
         <div className="flex gap-2 items-center">
+          <button className="btn-ghost"
+            title="One-click setup: writes recommended Settings, generates the profile pool, creates a Starter campaign. Idempotent — safe to click more than once."
+            onClick={async () => {
+              const r = await runAction(push, 'Apply recommended preset',
+                                         () => api.presetApply());
+              if (r) {
+                const p = r as any;
+                push(`Preset: settings=${p.settings_written} profiles=+${p.profiles_generated} starter=${p.campaign_created}`);
+                if (Array.isArray(p.missing_creds) && p.missing_creds.length) {
+                  push(`Still need: ${p.missing_creds.join(', ')}`);
+                }
+                refresh();
+              }
+            }}>
+            Apply Preset
+          </button>
           {!sched.running ? (
             <button className="btn" title={TIP.start}
               onClick={async () => {

@@ -100,6 +100,8 @@ export const api = {
   debugClear: () => j<any>('/debug/clear', { method: 'POST' }),
   debugClientError: (body: any) =>
     j<any>('/debug/client-error', { method: 'POST', body: JSON.stringify(body) }),
+  presetStatus: () => j<any>('/presets/status'),
+  presetApply: () => j<any>('/presets/apply', { method: 'POST' }),
 };
 
 // Fire-and-forget: push a UI-side JS error to the backend debug buffer.

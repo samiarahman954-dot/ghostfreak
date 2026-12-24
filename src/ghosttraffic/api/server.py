@@ -138,6 +138,11 @@ app.include_router(postback_router)
 from ghosttraffic.api.portability import portability_router  # noqa: E402
 app.include_router(portability_router)
 
+# One-click preset router — chef presses "Apply Preset" and everything
+# recommended gets set at once.
+from ghosttraffic.api.presets import presets_router  # noqa: E402
+app.include_router(presets_router)
+
 from ghosttraffic.api.settings_routes import settings_router
 app.include_router(settings_router)
 
