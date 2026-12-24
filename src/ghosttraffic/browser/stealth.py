@@ -26,6 +26,71 @@ _STEALTH_TEMPLATE = r"""
   const FP = %FP%;
   const PROFILE = %PROFILE%;
 
+  // ---- navigator.vendor / platform / productSub (per browser family) ------
+  // Chromium's native defaults are "Google Inc." vendor, "Linux x86_64"
+  // platform, "20030107" productSub. For Safari/iOS/Firefox profiles,
+  // these must match the real browser or any fingerprinter spots it.
+  try {
+    const br = PROFILE.browser;
+    let vendor = 'Google Inc.';
+    let productSub = '20030107';
+    if (br === 'safari' || br === 'safari_ios') {
+      vendor = 'Apple Computer, Inc.';
+    } else if (br === 'firefox') {
+      vendor = '';
+      productSub = '20100101';
+    }
+    Object.defineProperty(Navigator.prototype, 'vendor', {
+      get: () => vendor, configurable: true,
+    });
+    Object.defineProperty(Navigator.prototype, 'productSub', {
+      get: () => productSub, configurable: true,
+    });
+
+    // navigator.platform — explicit per OS so iOS/Android don't leak the
+    // host OS the Chromium engine runs on.
+    let platform = 'Win32';
+    const os = PROFILE.os_family;
+    const dev = PROFILE.device_type;
+    if (os === 'ios' || dev === 'mobile' && br === 'safari_ios') {
+      platform = 'iPhone';
+    } else if (os === 'android') {
+      platform = 'Linux armv8l';
+    } else if (os === 'macos') {
+      platform = 'MacIntel';
+    } else if (os === 'linux') {
+      platform = 'Linux x86_64';
+    } else {
+      platform = 'Win32';
+    }
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      get: () => platform, configurable: true,
+    });
+  } catch(e){}
+
+  // ---- window.chrome / navigator.connection removal (non-Chromium) --------
+  // Real Safari and Firefox don't expose window.chrome or
+  // navigator.connection. Chromium engine has both natively — any
+  // detector that checks these as a "is this really Safari?" sanity
+  // test instantly spots the mismatch.
+  try {
+    const br0 = PROFILE.browser;
+    if (br0 === 'safari' || br0 === 'safari_ios' || br0 === 'firefox') {
+      try { delete window.chrome; } catch(e){}
+      try {
+        Object.defineProperty(window, 'chrome', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      try { delete Navigator.prototype.connection; } catch(e){}
+      try {
+        Object.defineProperty(Navigator.prototype, 'connection', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+    }
+  } catch(e){}
+
   // ---- navigator.webdriver ------------------------------------------------
   try {
     Object.defineProperty(Navigator.prototype, 'webdriver', {
@@ -652,6 +717,8 @@ def build_init_script(profile: Profile, fp: Fingerprint) -> str:
         "languages": profile.languages, "timezone": profile.timezone,
         "timezone_offset_minutes": offset_minutes,
         "touch_points": profile.touch_points, "browser": profile.browser.value,
+        "os_family": profile.os_family.value,
+        "device_type": profile.device_type.value,
         "is_mobile": profile.device_type.value == "mobile",
         "screen_width": profile.screen_width,
         "screen_height": profile.screen_height,
