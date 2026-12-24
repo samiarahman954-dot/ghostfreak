@@ -184,8 +184,15 @@ class Worker:
             # try exact match first, then drop device, then drop country, then
             # drop nursery/active distinction. Keeps small test runs on fresh
             # profiles from stalling with "no eligible profile".
+            # Try active first (fully-aged, warmed up). Fall back to
+            # nursery so chef's first day works: a fresh install has only
+            # nursery profiles, and the 7-day graduation means NO jobs
+            # would run for a week without this fallback. Nursery
+            # profiles already carry synthetic history (seeded by the
+            # age_nursery cron), so they're not raw — they look like
+            # existing users. Chef can tighten via GT_STRICT_ACTIVE_ONLY=1.
             states_to_try = [ProfileState.active]
-            if self.direct_mode:
+            if os.environ.get("GT_STRICT_ACTIVE_ONLY", "") not in {"1", "true", "yes"}:
                 states_to_try.append(ProfileState.nursery)
             dt = DeviceType(job.device_type) if job.device_type else None
             profile = None

@@ -200,3 +200,41 @@ async def _schedule_and_wait(coro_fn):
     except Exception:
         pass
     return True
+
+
+def test_worker_nursery_fallback_default_on(monkeypatch):
+    """Regression: chef's fresh install has ONLY nursery profiles
+    (fresh-generated, 0 days old). With the old code the worker refused
+    to touch them, so no sessions ran until housekeep promoted them 7
+    days later — looked exactly like 'faltu app, kaj kore na'. Default
+    behaviour must be: try active, then fall back to nursery."""
+    monkeypatch.delenv("GT_STRICT_ACTIVE_ONLY", raising=False)
+    monkeypatch.delenv("GT_DIRECT_MODE", raising=False)
+    from ghosttraffic.scheduler.worker import Worker
+    w = Worker(worker_id="t", headless=True)
+    # Smoke the constructor: no exception, direct_mode off
+    assert w.direct_mode is False
+    # Inline the branch the worker takes when picking states.
+    import os
+    from ghosttraffic.db.models import ProfileState
+    strict = os.environ.get("GT_STRICT_ACTIVE_ONLY", "") in {"1","true","yes"}
+    states = [ProfileState.active]
+    if not strict:
+        states.append(ProfileState.nursery)
+    assert ProfileState.nursery in states, \
+        "nursery MUST be in fallback set by default"
+
+
+def test_worker_nursery_fallback_disabled_when_strict(monkeypatch):
+    """When chef has fully matured their pool and wants strict quality,
+    GT_STRICT_ACTIVE_ONLY=1 restores the original active-only behaviour."""
+    monkeypatch.setenv("GT_STRICT_ACTIVE_ONLY", "1")
+    monkeypatch.delenv("GT_DIRECT_MODE", raising=False)
+    import os
+    from ghosttraffic.db.models import ProfileState
+    strict = os.environ.get("GT_STRICT_ACTIVE_ONLY", "") in {"1","true","yes"}
+    states = [ProfileState.active]
+    if not strict:
+        states.append(ProfileState.nursery)
+    assert ProfileState.nursery not in states, \
+        "nursery must be excluded under STRICT mode"

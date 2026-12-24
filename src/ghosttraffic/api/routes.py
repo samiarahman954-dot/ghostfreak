@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.10"}
+    return {"ok": True, "version": "0.12.11"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -226,6 +226,20 @@ def scheduler_preflight() -> dict:
     if active + nursery == 0:
         blockers.append("No profiles. Go to Profiles tab → Generate at "
                         "least 100 before starting.")
+    elif active == 0 and nursery > 0:
+        # Not a blocker in default mode — the worker falls back to nursery
+        # profiles when no active ones exist — but chef should know their
+        # first-week traffic uses fresh profiles (lower quality than
+        # fully-aged). After 7 days housekeep promotes them.
+        if _os.environ.get("GT_STRICT_ACTIVE_ONLY", "") in {"1","true","yes"}:
+            blockers.append(f"{nursery} profiles are all in nursery (fresh) "
+                            f"and GT_STRICT_ACTIVE_ONLY=1 blocks their use. "
+                            f"Wait 7 days for housekeep to promote them, "
+                            f"or unset GT_STRICT_ACTIVE_ONLY in Settings.")
+        else:
+            warnings.append(f"All {nursery} profiles are fresh (nursery). "
+                            "First-week sessions use them (lower quality). "
+                            "Housekeep promotes to 'active' after 7 days.")
     queue = _Q()
     pending = int(queue.stats().get("pending", 0))
     if pending == 0:
@@ -555,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.10",
+        "version": "0.12.11",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
