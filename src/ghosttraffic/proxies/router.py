@@ -46,7 +46,12 @@ class ProxyRouter:
                 ttl_seconds: int | None = None, reuse_sticky: bool = True,
                 verify_leak: bool = True,
                 verify_city: str | None = None) -> ProxyLease:
-        ttl = ttl_seconds or 600
+        # Default sticky 30 min (was 10) — SmartProxy sometimes rotates
+        # IP after 2-3 min TCP idle despite sticky setting. 30 min
+        # tolerance keeps the same IP across the whole visit, so a
+        # detector doesn't see "same fingerprint + 2 different IPs" mid-
+        # visit (the classic proxy-swap signal).
+        ttl = ttl_seconds or 1800
         prev = self._store.get(profile_id) if reuse_sticky else None
         prev_token = prev.get("token") if prev else None
         prev_provider = prev.get("provider") if prev else None

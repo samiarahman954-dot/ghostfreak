@@ -109,8 +109,21 @@ class ProfileVault:
         rest_cutoff = now - timedelta(hours=1)
         lock_until = now + timedelta(seconds=settings.vault.lock_ttl_seconds)
 
+        # Allowed states — active by default; when active pool is empty
+        # fall through to nursery so a fresh-generated pool can start
+        # serving traffic right away instead of waiting the full 7-day
+        # warm-up. Env var GT_VAULT_ALLOW_NURSERY=0 keeps the strict
+        # old behavior for anyone who wants it.
+        import os as _os
+        allow_nursery = _os.environ.get(
+            "GT_VAULT_ALLOW_NURSERY", "1"
+        ).strip() not in ("0", "false", "no", "")
+        allowed_states = [state]
+        if allow_nursery and state == ProfileState.active:
+            allowed_states.append(ProfileState.nursery)
+
         conds = [
-            Profile.state == state,
+            Profile.state.in_(allowed_states),
             or_(Profile.locked_until.is_(None), Profile.locked_until < now),
             or_(Profile.last_seen.is_(None), Profile.last_seen < rest_cutoff),
         ]
@@ -124,8 +137,18 @@ class ProfileVault:
         # available we fall through to any eligible profile so the
         # queue never starves at off-hours.
         from ghosttraffic.behavior.humanize_timing import is_profile_active_hour
+        # Prefer active profiles over nursery when both are allowed —
+        # active profiles have 7+ days of seeded history and look more
+        # trusted to ad networks. Nursery is only picked when no active
+        # candidate exists.
+        from sqlalchemy import case as _case
+        state_order = _case(
+            {ProfileState.active.value: 0, ProfileState.nursery.value: 1},
+            value=Profile.state, else_=2,
+        )
         stmt = (select(Profile).where(and_(*conds))
-                .order_by(Profile.last_seen.asc().nulls_first())
+                .order_by(state_order,
+                          Profile.last_seen.asc().nulls_first())
                 .limit(10))  # pull a small candidate set to re-rank
 
         if _dialect_name(self.s) == "postgresql":
