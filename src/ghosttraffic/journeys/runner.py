@@ -70,6 +70,20 @@ class JourneyRunner:
                     )
                     result.dwell_seconds += dwelled
                     result.impressions += self._rng.randint(1, 3)
+                    # Linger on any ads now in viewport so they clock a
+                    # viewable impression (MRC: >=1s continuous). Pays
+                    # off in higher CPM — advertisers reward viewability.
+                    try:
+                        from ghosttraffic.behavior.ad_viewability import (
+                            linger_on_visible_ads,
+                        )
+                        ads = await linger_on_visible_ads(actor.page,
+                                                           rng=self._rng)
+                        if ads > 0 and self.trace:
+                            self.trace.step("ad_viewable", "ok",
+                                             {"ads": ads})
+                    except Exception:
+                        pass
                     reached_target = True
                     # tab-switch simulation
                     if camp and self._rng.random() < camp.tab_switch_probability:

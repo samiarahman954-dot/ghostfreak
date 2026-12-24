@@ -103,9 +103,10 @@ class ProfileVault:
                 country: str | None = None,
                 device_type: DeviceType | None = None) -> Profile | None:
         now = datetime.now(timezone.utc)
-        rest_cutoff = now - timedelta(
-            hours=settings.generator.rest_hours_between_sessions
-        )
+        # Minimum 1h between sessions. Per-profile power-law cooldown
+        # (1h-48h) applied in post-filter below so real distribution
+        # isn't a flat 8h band.
+        rest_cutoff = now - timedelta(hours=1)
         lock_until = now + timedelta(seconds=settings.vault.lock_ttl_seconds)
 
         conds = [
@@ -118,16 +119,41 @@ class ProfileVault:
         if device_type:
             conds.append(Profile.device_type == device_type)
 
+        # Soft preference: profiles whose chronotype active_hours
+        # cover the current local hour come first. If none are
+        # available we fall through to any eligible profile so the
+        # queue never starves at off-hours.
+        from ghosttraffic.behavior.humanize_timing import is_profile_active_hour
         stmt = (select(Profile).where(and_(*conds))
                 .order_by(Profile.last_seen.asc().nulls_first())
-                .limit(1))
+                .limit(10))  # pull a small candidate set to re-rank
 
         if _dialect_name(self.s) == "postgresql":
             stmt = stmt.with_for_update(skip_locked=True)
 
-        row = self.s.execute(stmt).scalar_one_or_none()
-        if row is None:
+        candidates = list(self.s.execute(stmt).scalars().all())
+        if not candidates:
             return None
+
+        # Per-profile power-law cooldown — seed by profile id so each
+        # profile's "readiness" is deterministic across pool restarts.
+        from ghosttraffic.behavior.humanize_timing import cooldown_for_profile
+        import random as _r
+        ready: list[Profile] = []
+        for c in candidates:
+            if c.last_seen is None:
+                ready.append(c)
+                continue
+            seed_rng = _r.Random(str(c.id) + c.last_seen.isoformat())
+            needed_h = cooldown_for_profile(seed_rng)
+            elapsed_h = (now - c.last_seen).total_seconds() / 3600.0
+            if elapsed_h >= needed_h:
+                ready.append(c)
+        if not ready:
+            return None
+
+        in_hours = [c for c in ready if is_profile_active_hour(c, now)]
+        row = (in_hours[0] if in_hours else ready[0])
 
         row.locked_by = worker_id
         row.locked_until = lock_until
