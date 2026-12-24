@@ -42,6 +42,13 @@ def build_plan(campaign: Campaign, profile: Profile,
                rng: random.Random | None = None) -> JourneyPlan:
     rng = rng or random.Random()
 
+    # Pick a session persona — defeats the "every session dwells the
+    # same" fixed-pattern tell. Each persona owns its own dwell band,
+    # click probability and multi-page likelihood, so the aggregate
+    # distribution is a mixture (power-law), not a single uniform band.
+    from ghosttraffic.behavior.session_persona import pick_persona
+    persona = pick_persona(rng)
+
     # Full v0.5.0 registry sampler — honors geo/device gates and uses
     # campaign.entry_weights as the override map. Legacy 4-source weights
     # remain valid; new source ids (yandex, tiktok, whatsapp, ...) just slot in.
@@ -87,14 +94,32 @@ def build_plan(campaign: Campaign, profile: Profile,
                               label=f"warmup:{n}sites", payload={"n": n}))
             est += n * 30
 
+    # Blend persona bounds with campaign bounds — the inner range
+    # (max of mins, min of maxes) keeps chef's campaign limits as a
+    # safety floor/ceiling while persona varies within them. A quick
+    # bounce still never dwells 300s on a chef-set 90-300s campaign.
+    dwell_min = max(campaign.target_dwell_seconds_min, persona.dwell_min)
+    dwell_max = min(campaign.target_dwell_seconds_max, persona.dwell_max)
+    if dwell_min > dwell_max:
+        dwell_min, dwell_max = (
+            campaign.target_dwell_seconds_min,
+            campaign.target_dwell_seconds_max,
+        )
     steps.append(Step(
         kind=StepKind.target, label="target_dwell",
-        payload={"min_seconds": campaign.target_dwell_seconds_min,
-                 "max_seconds": campaign.target_dwell_seconds_max},
+        payload={"min_seconds": dwell_min, "max_seconds": dwell_max,
+                 "persona": persona.name},
     ))
-    est += (campaign.target_dwell_seconds_min + campaign.target_dwell_seconds_max) / 2
+    est += (dwell_min + dwell_max) / 2
 
-    if rng.random() < campaign.smartlink_click_probability:
+    # Persona-weighted smartlink click: 0% on quick_bounce, higher on
+    # deep_read, baseline on normal. Campaign's ceiling respected.
+    click_p = min(
+        campaign.smartlink_click_probability,
+        persona.smartlink_click_prob,
+    ) if persona.smartlink_click_prob < campaign.smartlink_click_probability \
+      else persona.smartlink_click_prob
+    if rng.random() < click_p:
         steps.append(Step(kind=StepKind.smartlink, label="smartlink_click",
                           payload={"selector": campaign.smartlink_selector,
                                    "url": campaign.smartlink_url}))
