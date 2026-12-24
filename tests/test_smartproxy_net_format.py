@@ -13,7 +13,7 @@ def test_mint_produces_smartproxy_net_format(monkeypatch):
     assert ep.username == "smart-ahpollob_area-US_session-CA65J2ZuGj_life-15"
     assert ep.password == "W5creative"
     # Default host/port should be the .net variant
-    assert ep.host == "proxy.smartproxy.net", ep.host
+    assert ep.host == "us.smartproxy.net", ep.host
     assert ep.port == 3120, ep.port
 
 

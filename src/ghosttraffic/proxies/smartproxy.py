@@ -18,13 +18,18 @@ from ghosttraffic.proxies.models import ProxyEndpoint
 # dashboard (Proxy Generator) outputs that exact format, and the .com
 # gateway rejects .net credentials with 407. Chef can override both
 # host and port via SMARTPROXY_HOST / SMARTPROXY_PORT env in .env.
-# Default to the "Smart Region" global gateway — SmartProxy's own
-# router picks the best PoP based on the area-{CC} param embedded in
-# the username. Chef's dashboard Smart Region output and the
-# APIFuseHQ SDK both confirm this exact host. Region-specific
-# variants (us., eu., asia., america.) also exist; chef can switch
-# via SMARTPROXY_HOST if their plan locks to a region.
-SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "proxy.smartproxy.net")
+# Default to the America-region gateway. "Smart Region"
+# (proxy.smartproxy.net) is global but does NOT strictly honour the
+# area-{CC} param — our canary caught it returning KN/Basseterre IPs
+# when we asked for US. The region-locked hosts (us, eu, as, am)
+# enforce their pool, so we pick us.smartproxy.net as the default
+# because every amount of chef's current traffic is US-targeted. For
+# multi-geo campaigns, override via SMARTPROXY_HOST:
+#   proxy.smartproxy.net  — global (country honoured best-effort)
+#   us.smartproxy.net     — US-only pool (default)
+#   eu.smartproxy.net     — EU-only pool
+#   as.smartproxy.net     — Asia-only pool
+SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "us.smartproxy.net")
 SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "3120"))
 
 SMARTPROXY_COUNTRIES = frozenset({
