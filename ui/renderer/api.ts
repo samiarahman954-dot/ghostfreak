@@ -69,6 +69,8 @@ export const api = {
             { method: 'POST' }),
   schedStop: () => j<any>('/scheduler/stop', { method: 'POST' }),
   schedPreflight: () => j<any>('/scheduler/preflight'),
+  flowVerify: () => j<any>('/flow/verify'),
+  flowRecent: (limit = 10) => j<any>(`/flow/recent-sessions?limit=${limit}`),
   schedStatus: () => j<any>('/scheduler/status'),
   guardSweep: () => j<any>('/guard/sweep', { method: 'POST' }),
   guardStatus: () => j<any>('/guard/status'),

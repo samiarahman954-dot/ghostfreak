@@ -6,19 +6,21 @@ import { Settings } from './components/Settings';
 import { Logs } from './components/Logs';
 import { Traces } from './components/Traces';
 import { Debug } from './components/Debug';
+import { Flow } from './components/Flow';
 import { ToastHost } from './toast';
 import { FirstLaunchWizard } from './components/Wizard';
 import { api, reportClientError } from './api';
 
-type Tab = 'dash' | 'camp' | 'prof' | 'traces' | 'logs' | 'set' | 'debug';
+type Tab = 'dash' | 'flow' | 'camp' | 'prof' | 'traces' | 'logs' | 'set' | 'debug';
 
 const LABEL: Record<Tab, string> = {
-  dash: 'Dashboard', camp: 'Campaigns', prof: 'Profiles',
+  dash: 'Dashboard', flow: 'Flow Check', camp: 'Campaigns', prof: 'Profiles',
   traces: 'Traces', logs: 'Logs', set: 'Settings & Guard', debug: 'Debug',
 };
 
 const TAB_TIP: Record<Tab, string> = {
   dash: 'Live KPIs, Start/Stop scheduler, queue state. The main control panel while traffic is running.',
+  flow: 'Flow Verification — is the traffic actually working? Health score + findings for the last 24h: success rate, impressions, detection flags (captchas / 403s / Cloudflare), proxy IP diversity, profile pool.',
   camp: 'Create and manage campaigns — target URL, keywords, placement IDs, dwell, caps, view-only mode, postback URL.',
   prof: 'Fake-user vault. Generate new profiles (browser fingerprints), see counts in nursery/active/retired, run daily housekeep.',
   traces: 'Per-session timeline: what the bot did step by step. Also cohort analytics (which entry/geo combos perform best).',
@@ -88,7 +90,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.12.13</div>
+          <div className="text-xs text-slate-500 mt-6">v0.12.14</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {/* All tabs stay mounted — toggle visibility with CSS.
@@ -98,6 +100,7 @@ export function App() {
               Keeping components mounted preserves useState across tab
               switches at the cost of a one-time initial render per tab. */}
           <div style={{ display: tab === 'dash'   ? 'block' : 'none' }}><Dashboard /></div>
+          <div style={{ display: tab === 'flow'   ? 'block' : 'none' }}><Flow /></div>
           <div style={{ display: tab === 'camp'   ? 'block' : 'none' }}><Campaigns /></div>
           <div style={{ display: tab === 'prof'   ? 'block' : 'none' }}><Profiles /></div>
           <div style={{ display: tab === 'traces' ? 'block' : 'none' }}><Traces /></div>

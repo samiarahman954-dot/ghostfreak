@@ -143,6 +143,9 @@ app.include_router(portability_router)
 from ghosttraffic.api.presets import presets_router  # noqa: E402
 app.include_router(presets_router)
 
+from ghosttraffic.api.flow import flow_router  # noqa: E402
+app.include_router(flow_router)
+
 from ghosttraffic.api.settings_routes import settings_router
 app.include_router(settings_router)
 
