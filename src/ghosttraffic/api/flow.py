@@ -95,8 +95,12 @@ def flow_verify() -> dict[str, Any]:
             report["score"] = 50
             report["status"] = "degraded"
         else:
-            ok = sum(1 for r in sessions if r.outcome == "ok")
-            err = sum(1 for r in sessions if r.outcome == "err")
+            # Accept both vocabularies: worker writes "success"/"fail"
+            # into ProfileSession (see worker.py line 273); the Redis
+            # queue uses "ok"/"err"; maintenance reports count on
+            # "success". Treat them as the same thing.
+            ok = sum(1 for r in sessions if r.outcome in ("ok", "success"))
+            err = sum(1 for r in sessions if r.outcome in ("err", "fail"))
             report["sessions_ok"] = ok
             report["sessions_err"] = err
             success_rate = (ok / n) if n else 0.0
