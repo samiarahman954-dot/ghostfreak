@@ -119,7 +119,21 @@ export function Settings() {
     try {
       const payload: Record<string, string> = {};
       for (const k of Object.keys(values)) {
-        if ((values[k] || '') !== (original[k] || '')) payload[k] = values[k] || '';
+        if ((values[k] || '') === (original[k] || '')) continue;
+        let v = values[k] || '';
+        // Defensive: if the field was pre-filled with the "***" mask
+        // and chef typed on top of it, the state now reads
+        // "***realvalue". Strip the leading mask so chef's actual
+        // input is what gets saved (not "***W5creative" in .env).
+        while (v.startsWith('***')) v = v.slice(3);
+        // Empty after stripping = chef cleared the masked field with
+        // no intent to change. Skip — do not blank the stored secret.
+        if (v === '' && (original[k] || '') === '***') continue;
+        payload[k] = v;
+      }
+      if (Object.keys(payload).length === 0) {
+        push('info', 'No changes to save.');
+        return;
       }
       const r = await runAction(push, 'Save settings',
                                  () => api.saveSettings(payload));
@@ -208,8 +222,15 @@ export function Settings() {
                 </span>
                 <input className="input"
                        type={f.type === 'password' ? 'password' : 'text'}
-                       value={values[f.key] ?? ''}
-                       placeholder={values[f.key] === '***' ? '(saved — leave as ***)' : ''}
+                       // When the stored value is masked ("***") we
+                       // show the input EMPTY so chef can type a fresh
+                       // value without it being concatenated onto the
+                       // mask. Placeholder reminds chef that the slot
+                       // has a saved secret already.
+                       value={values[f.key] === '***' ? '' : (values[f.key] ?? '')}
+                       placeholder={values[f.key] === '***'
+                                      ? '(saved — type to change, leave blank to keep)'
+                                      : ''}
                        onChange={e => setValues(v => ({ ...v, [f.key]: e.target.value }))} />
                 {f.hint && <span className="text-[11px] text-slate-500">{f.hint}</span>}
               </label>

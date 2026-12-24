@@ -224,6 +224,17 @@ def post_settings(upd: SettingsUpdate) -> dict:
         if v == "***":
             # UI echoed back the mask — keep the existing value untouched.
             continue
+        # Defensive: an older UI version (<= 0.12.18) pre-filled the
+        # masked field with "***", so if chef typed on top of it the
+        # payload arrived as "***realvalue". Strip any leading mask
+        # tokens so what lands in .env is the actual credential. If the
+        # entire input was mask tokens (chef retyped nothing), keep the
+        # existing value rather than blanking it.
+        was_masked = v.startswith("***")
+        while v.startswith("***"):
+            v = v[3:]
+        if was_masked and v == "":
+            continue
         if v == "":
             existing.pop(k, None)
             os.environ.pop(k, None)
