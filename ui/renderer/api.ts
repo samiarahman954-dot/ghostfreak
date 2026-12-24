@@ -68,6 +68,7 @@ export const api = {
     j<any>(`/scheduler/start?concurrency=${concurrency}&headless=${headless}`,
             { method: 'POST' }),
   schedStop: () => j<any>('/scheduler/stop', { method: 'POST' }),
+  schedPreflight: () => j<any>('/scheduler/preflight'),
   schedStatus: () => j<any>('/scheduler/status'),
   guardSweep: () => j<any>('/guard/sweep', { method: 'POST' }),
   guardStatus: () => j<any>('/guard/status'),

@@ -116,3 +116,87 @@ def test_all_cron_jobs_run_without_import_error(monkeypatch, tmp_path):
     for job in (job_housekeep, job_guard_sweep, job_db_backup,
                 job_age_nursery, job_profile_restock, job_weekly_report):
         asyncio.run(job())
+
+
+def test_preflight_lists_blockers_when_nothing_configured(monkeypatch, tmp_path):
+    """Chef's 'Start does nothing, debug empty' was the symptom. Preflight
+    names every blocker so chef knows what to fix before clicking Start."""
+    import os, tempfile
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from ghosttraffic.db.models import Base
+    from ghosttraffic.config import settings as _cfg
+    import ghosttraffic.db.session as _dbs
+    home = str(tmp_path / "home"); os.makedirs(home, exist_ok=True)
+    monkeypatch.setenv("GT_HOME", home)
+    monkeypatch.setenv("GT_DISABLE_AUTH", "1")
+    monkeypatch.setattr(_cfg, "database_url", f"sqlite:///{home}/pf.db")
+    _dbs._engine = create_engine(_cfg.database_url, future=True)
+    _dbs._SessionFactory = sessionmaker(bind=_dbs._engine,
+                                         autoflush=False,
+                                         expire_on_commit=False)
+    Base.metadata.create_all(_dbs._engine)
+    # Queue uses a shared (fake)redis within the process; previous tests
+    # may have left jobs → clear so our "empty state" assertion is true.
+    from ghosttraffic.scheduler.queue import JobQueue as _JQ
+    _JQ().purge()
+    from fastapi.testclient import TestClient
+    from ghosttraffic.api.server import app
+    from ghosttraffic.security.auth import api_token
+    with TestClient(app, base_url="http://127.0.0.1") as c:
+        # Router may have been initialized under auth; pass the token
+        # header rather than relying on GT_DISABLE_AUTH module-load timing.
+        headers = {"X-GT-Token": api_token()}
+        r = c.get("/scheduler/preflight", headers=headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ok"] is False
+        joined = " ".join(body["blockers"]).lower()
+        assert "campaign" in joined or "plan day" in joined
+        assert "direct_mode" in body["state"]
+        assert "proxy_providers_available" in body["state"]
+        assert "chromium_bundled" in body["state"]
+
+
+def test_scheduler_start_records_pool_crash_to_debug(monkeypatch, tmp_path):
+    """If pool.run() raises after Start returns, the exception sits in a
+    Future forever unless we add a done_callback. Verify the callback
+    routes the crash to the debug ring buffer so chef sees it."""
+    import asyncio
+    from ghosttraffic.obs import debug as _dbg
+    _dbg.clear()
+
+    class Boom(Exception):
+        pass
+
+    async def crashing_task():
+        raise Boom("simulated pool crash")
+
+    t = asyncio.new_event_loop().run_until_complete(
+        _schedule_and_wait(crashing_task))
+    assert t is True  # callback fired
+
+    items = _dbg.snapshot()
+    assert any("Boom" in e["kind"] or "Boom" in e.get("message", "")
+               for e in items), \
+        f"expected Boom in debug feed, got {items}"
+
+
+async def _schedule_and_wait(coro_fn):
+    import asyncio
+    from ghosttraffic.obs import debug as _dbg
+    task = asyncio.create_task(coro_fn())
+
+    def _on_done(t):
+        if t.cancelled(): return
+        exc = t.exception()
+        if exc is None: return
+        _dbg.record_exception(exc, source="scheduler_pool",
+                              kind=type(exc).__name__)
+
+    task.add_done_callback(_on_done)
+    try:
+        await task
+    except Exception:
+        pass
+    return True

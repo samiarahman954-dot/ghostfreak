@@ -108,6 +108,23 @@ export function Dashboard() {
           {!sched.running ? (
             <button className="btn" title={TIP.start}
               onClick={async () => {
+                // Preflight first — chef gets the real reason nothing
+                // runs, not a generic "started" + silent idle.
+                const pf = await runAction(push, 'Preflight',
+                                            () => api.schedPreflight(),
+                                            { silent: true });
+                if (pf && Array.isArray(pf.blockers) && pf.blockers.length) {
+                  for (const b of pf.blockers) push('err', b);
+                  return;
+                }
+                if (pf && Array.isArray(pf.warnings)) {
+                  for (const w of pf.warnings) push('info', w);
+                }
+                if (headless) {
+                  push('info', 'Headless ON — browsers run hidden. '
+                              + 'Watch Queue (pending → inflight → ok) '
+                              + 'for progress.');
+                }
                 const r = await runAction(push, `Start scheduler (concurrency=${concurrency})`,
                                            () => api.schedStart(concurrency, headless));
                 if (r) refresh();

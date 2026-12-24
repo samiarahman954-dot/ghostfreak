@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.9"}
+    return {"ok": True, "version": "0.12.10"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -197,6 +197,77 @@ def scheduler_plan_day(req: PlanDayRequest) -> dict:
     return {"enqueued": n}
 
 
+@router.get("/scheduler/preflight")
+@_safe
+def scheduler_preflight() -> dict:
+    """Checks the live state that must be true for Start to actually
+    produce sessions. Chef sees one JSON blob with every blocker named,
+    not six separate places to look. Called by the Dashboard's Start
+    button so the toast tells chef exactly what to fix."""
+    import os as _os
+    from pathlib import Path as _Path
+    from ghosttraffic.campaigns.store import CampaignStore as _CS
+    from ghosttraffic.scheduler.queue import JobQueue as _Q
+    from ghosttraffic.db.session import db_session as _ses
+    from ghosttraffic.db.models import Profile as _P, ProfileState as _PS
+    from sqlalchemy import select as _sel, func as _fn
+    from ghosttraffic.proxies.router import ProxyRouter as _PR
+    blockers: list[str] = []
+    warnings: list[str] = []
+    camps = _CS().list()
+    if not camps:
+        blockers.append("No campaigns. Click 'Apply Preset' then edit "
+                        "the starter campaign with your real target URL.")
+    with _ses() as s:
+        active = s.execute(_sel(_fn.count(_P.id)).where(
+            _P.state == _PS.active)).scalar() or 0
+        nursery = s.execute(_sel(_fn.count(_P.id)).where(
+            _P.state == _PS.nursery)).scalar() or 0
+    if active + nursery == 0:
+        blockers.append("No profiles. Go to Profiles tab → Generate at "
+                        "least 100 before starting.")
+    queue = _Q()
+    pending = int(queue.stats().get("pending", 0))
+    if pending == 0:
+        blockers.append("Queue empty. Open Campaigns → set a 'daily "
+                        "sessions' number → click 'Plan day' first.")
+    # Proxy check: only a blocker if GT_DIRECT_MODE is OFF.
+    direct = _os.environ.get("GT_DIRECT_MODE", "") in {"1","true","yes"}
+    try:
+        _PR.default()
+        proxy_ok = True
+    except Exception as e:
+        proxy_ok = False
+        if not direct:
+            blockers.append(f"No proxy credentials: {e}. Paste SmartProxy "
+                            f"username/password in Settings → Save, or set "
+                            f"GT_DIRECT_MODE=1 in Settings to test on your "
+                            f"WiFi (bot IP = your real IP).")
+    # Chromium check
+    pw_path = _os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    chrome_ok = False
+    if pw_path and _Path(pw_path).exists():
+        chrome_ok = any(_Path(pw_path).rglob("chrome.exe")) or \
+                    any(_Path(pw_path).rglob("chrome"))
+    if not chrome_ok and not _os.environ.get("GT_PLAYWRIGHT_BUNDLED"):
+        warnings.append("Bundled Chromium not detected at "
+                        f"PLAYWRIGHT_BROWSERS_PATH={pw_path or '(unset)'}. "
+                        "Sessions will attempt system Chromium; may fail.")
+    return {
+        "ok": not blockers,
+        "blockers": blockers,
+        "warnings": warnings,
+        "state": {
+            "campaigns": len(camps),
+            "profiles": active + nursery,
+            "pending_jobs": pending,
+            "direct_mode": direct,
+            "proxy_providers_available": proxy_ok,
+            "chromium_bundled": chrome_ok,
+        },
+    }
+
+
 @router.post("/scheduler/start")
 @_safe
 async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
@@ -206,6 +277,30 @@ async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
     from ghosttraffic.scheduler.pool import WorkerPool
     pool = WorkerPool(concurrency=concurrency, headless=headless)
     _pool_task = asyncio.create_task(pool.run())
+
+    # Without this callback, if pool.run() raises (bad Chromium path,
+    # import error, DB failure), the exception sits silently in the
+    # Future forever — chef sees nothing in the Debug tab or logs
+    # beyond "started". Pipe every pool crash to the debug ring buffer.
+    def _on_pool_done(t: asyncio.Task) -> None:
+        if t.cancelled():
+            return
+        exc = t.exception()
+        if exc is None:
+            return
+        try:
+            from ghosttraffic.obs import debug as _dbg
+            _dbg.record_exception(
+                exc, source="scheduler_pool",
+                kind=type(exc).__name__,
+                detail={"message": "WorkerPool.run() crashed — scheduler "
+                                    "stopped. Click Start again after fixing."}
+            )
+        except Exception:
+            pass
+        _log.exception("scheduler pool crashed", exc_info=exc)
+
+    _pool_task.add_done_callback(_on_pool_done)
     return {"status": "started", "concurrency": concurrency}
 
 
@@ -460,7 +555,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.9",
+        "version": "0.12.10",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
