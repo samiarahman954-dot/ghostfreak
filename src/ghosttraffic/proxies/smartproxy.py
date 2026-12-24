@@ -7,14 +7,19 @@ from ghosttraffic.proxies.base import ProxyProvider
 from ghosttraffic.proxies.models import ProxyEndpoint
 
 
-# SmartProxy rebranded to Decodo late 2024. New sub-accounts
-# authenticate against gate.decodo.com:7000, not the old
-# gate.smartproxy.com:10000 — that gateway only answers for legacy
-# accounts and returns 407 Proxy Authentication Required for every
-# new one. Chef can override via env var if their account is still on
-# the legacy gateway: set SMARTPROXY_HOST + SMARTPROXY_PORT in .env.
-SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "gate.decodo.com")
-SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "7000"))
+# There are TWO unrelated services called SmartProxy:
+#   .com / decodo.com — host gate.smartproxy.com / gate.decodo.com,
+#                       auth "user-{name}-country-{cc}-session-..."
+#                       with HYPHEN separators, port 7000 / 10000
+#   .net              — host {region}.smartproxy.net, port 3120,
+#                       auth "{name}_area-{CC}_session-{TOK}_life-{MIN}"
+#                       with UNDERSCORE separators between params
+# We target the .net flavor by default because chef's sub-account
+# dashboard (Proxy Generator) outputs that exact format, and the .com
+# gateway rejects .net credentials with 407. Chef can override both
+# host and port via SMARTPROXY_HOST / SMARTPROXY_PORT env in .env.
+SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "us.smartproxy.net")
+SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "3120"))
 
 SMARTPROXY_COUNTRIES = frozenset({
     "US", "GB", "CA", "AU", "DE", "FR", "IT", "ES", "NL", "SE",
@@ -41,14 +46,27 @@ class SmartProxyProvider(ProxyProvider):
         country = country.upper()
         if not self.supports_country(country):
             raise ValueError(f"SmartProxy does not cover {country}")
-        token = session_token or f"gt{secrets.token_hex(8)}"
-        mins = max(1, ttl_seconds // 60)
-        parts = [f"user-{self._user}", f"country-{country.lower()}"]
+        # smartproxy.net username format (confirmed from dashboard's
+        # Proxy Setup Parameters page):
+        #   {subacct}_area-{CC}_city-{CityName}_session-{TOK}_life-{MIN}
+        # UNDERSCORE between params, HYPHEN inside each param. The
+        # `session` param must be 4-12 alphanumeric chars and `life`
+        # is 1-1440 minutes — otherwise the gateway rejects with 407.
+        _ALNUM = "".join(ch for ch in (session_token or "")
+                         if ch.isalnum())[:12]
+        token = _ALNUM if len(_ALNUM) >= 4 \
+                       else secrets.token_hex(4)  # 8 alnum chars
+        mins = max(1, min(1440, ttl_seconds // 60))
+        parts = [self._user, f"area-{country.upper()}"]
         if city:
-            parts.append(f"city-{city.lower().replace(' ', '_')}")
+            # smartproxy.net city-NewYork style: CamelCase, no spaces
+            city_tok = "".join(w.capitalize()
+                                for w in city.replace("_", " ").split())
+            if city_tok:
+                parts.append(f"city-{city_tok}")
         parts.append(f"session-{token}")
-        parts.append(f"sessionduration-{mins}")
-        username = "-".join(parts)
+        parts.append(f"life-{mins}")
+        username = "_".join(parts)
         # Read host/port at mint time so chef's SMARTPROXY_HOST /
         # SMARTPROXY_PORT override in .env is picked up immediately
         # after Save, without needing a backend restart.
