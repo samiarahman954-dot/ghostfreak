@@ -24,6 +24,11 @@ def _set_defaults() -> None:
     gt_home = Path(os.environ.get("GT_HOME",
                                    str(Path.home() / ".ghosttraffic")))
     gt_home.mkdir(parents=True, exist_ok=True)
+    # Pin GT_HOME in env so every module reads the same writable location.
+    # Without this, modules that only read GT_HOME (not GT_DATA_DIR) would
+    # fall back to Path.home() themselves — correct, but fragile if
+    # Path.home() ever changes under elevated processes.
+    os.environ["GT_HOME"] = str(gt_home)
 
     # Load the Settings tab's .env BEFORE anything reads env vars. Without
     # this, saved SmartProxy creds, Adsterra API key, and every flag written

@@ -22,7 +22,13 @@ log = logging.getLogger(__name__)
 
 
 def _home() -> Path:
-    h = os.environ.get("GT_HOME") or os.environ.get("GT_DATA_DIR")
+    # GT_HOME is chef's writable per-user directory (~/.ghosttraffic by
+    # default). We do NOT fall back to GT_DATA_DIR here — that variable
+    # points to the bundled PyInstaller _internal folder under Program
+    # Files, which is read-only for a normal user. Writing backups there
+    # throws PermissionError. Always land on Path.home() when GT_HOME is
+    # unset.
+    h = os.environ.get("GT_HOME")
     if h:
         return Path(h)
     return Path.home() / ".ghosttraffic"

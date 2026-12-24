@@ -84,3 +84,14 @@ def test_import_bundle_malformed_json_rejects():
 def _async_val(v):
     async def _f(): return v
     return _f
+
+
+def test_backup_home_ignores_gt_data_dir(monkeypatch, tmp_path):
+    """Regression for the 'Access is denied' crash: _home() must NEVER
+    fall back to GT_DATA_DIR (which points to the read-only PyInstaller
+    _internal folder in the installed build)."""
+    monkeypatch.delenv("GT_HOME", raising=False)
+    monkeypatch.setenv("GT_DATA_DIR", str(tmp_path / "program_files_readonly"))
+    from ghosttraffic.db import backup
+    home = backup._home()
+    assert "program_files_readonly" not in str(home)
