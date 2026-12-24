@@ -25,6 +25,11 @@ export function Dashboard() {
   const [concurrency, setConcurrency] = useState(3);
   const [headless, setHeadless] = useState(true);
   const [readiness, setReadiness] = useState<any>(null);
+  // Busy flag: disables Start/Stop and swaps label for visible feedback
+  // during the 1-5s preflight+init / shutdown windows. Perception fix —
+  // the underlying timing is intentional (preflight protects, shutdown
+  // drains Chromium cleanly), but chef shouldn't see a 'dead' button.
+  const [schedBusy, setSchedBusy] = useState<'starting' | 'stopping' | null>(null);
 
   async function refresh() {
     const s = await runAction(push, 'Load stats',
@@ -106,39 +111,51 @@ export function Dashboard() {
             Apply Preset
           </button>
           {!sched.running ? (
-            <button className="btn" title={TIP.start}
+            <button className="btn" title={TIP.start} disabled={!!schedBusy}
               onClick={async () => {
-                // Preflight first — chef gets the real reason nothing
-                // runs, not a generic "started" + silent idle.
-                const pf = await runAction(push, 'Preflight',
-                                            () => api.schedPreflight(),
-                                            { silent: true });
-                if (pf && Array.isArray(pf.blockers) && pf.blockers.length) {
-                  for (const b of pf.blockers) push('err', b);
-                  return;
+                setSchedBusy('starting');
+                try {
+                  const pf = await runAction(push, 'Preflight',
+                                              () => api.schedPreflight(),
+                                              { silent: true });
+                  if (pf && Array.isArray(pf.blockers) && pf.blockers.length) {
+                    for (const b of pf.blockers) push('err', b);
+                    return;
+                  }
+                  if (pf && Array.isArray(pf.warnings)) {
+                    for (const w of pf.warnings) push('info', w);
+                  }
+                  push('info', headless
+                    ? 'Starting scheduler — first Chromium window opens '
+                      + 'hidden within 5-10s. Watch the Queue counters.'
+                    : 'Starting scheduler — first Chromium window should '
+                      + 'open on screen within 5-10s.');
+                  const r = await runAction(push,
+                      `Start scheduler (concurrency=${concurrency})`,
+                      () => api.schedStart(concurrency, headless));
+                  if (r) refresh();
+                } finally {
+                  setSchedBusy(null);
                 }
-                if (pf && Array.isArray(pf.warnings)) {
-                  for (const w of pf.warnings) push('info', w);
-                }
-                if (headless) {
-                  push('info', 'Headless ON — browsers run hidden. '
-                              + 'Watch Queue (pending → inflight → ok) '
-                              + 'for progress.');
-                }
-                const r = await runAction(push, `Start scheduler (concurrency=${concurrency})`,
-                                           () => api.schedStart(concurrency, headless));
-                if (r) refresh();
               }}>
-              Start
+              {schedBusy === 'starting' ? 'Starting…' : 'Start'}
             </button>
           ) : (
-            <button className="btn-ghost" title={TIP.stop}
+            <button className="btn-ghost" title={TIP.stop} disabled={!!schedBusy}
               onClick={async () => {
-                const r = await runAction(push, 'Stop scheduler',
-                                           () => api.schedStop());
-                if (r) refresh();
+                setSchedBusy('stopping');
+                try {
+                  push('info', 'Stopping — waiting for in-flight '
+                              + 'sessions to close Chromium cleanly '
+                              + '(2-5s so no orphan browsers remain).');
+                  const r = await runAction(push, 'Stop scheduler',
+                                             () => api.schedStop());
+                  if (r) refresh();
+                } finally {
+                  setSchedBusy(null);
+                }
               }}>
-              Stop
+              {schedBusy === 'stopping' ? 'Stopping…' : 'Stop'}
             </button>
           )}
           <label className="flex items-center gap-1 text-xs text-slate-400"
