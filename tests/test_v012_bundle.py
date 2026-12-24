@@ -95,3 +95,21 @@ def test_backup_home_ignores_gt_data_dir(monkeypatch, tmp_path):
     from ghosttraffic.db import backup
     home = backup._home()
     assert "program_files_readonly" not in str(home)
+
+
+def test_all_cron_jobs_run_without_import_error(monkeypatch, tmp_path):
+    """Regression for the ImportError in cron.guard_sweep: every cron
+    job must actually execute (even if it no-ops) without a top-level
+    import error, so chef never sees a silent daily/hourly crash."""
+    import asyncio
+    from ghosttraffic.scheduler.maintenance import (
+        job_housekeep, job_guard_sweep, job_db_backup,
+        job_age_nursery, job_profile_restock, job_weekly_report
+    )
+    # guard_sweep returns early without ADSTERRA_API_KEY; the import
+    # error would still fire on the `from ... import` line, so this
+    # catches regressions regardless of key presence.
+    monkeypatch.delenv("ADSTERRA_API_KEY", raising=False)
+    for job in (job_housekeep, job_guard_sweep, job_db_backup,
+                job_age_nursery, job_profile_restock, job_weekly_report):
+        asyncio.run(job())

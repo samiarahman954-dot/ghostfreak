@@ -34,10 +34,17 @@ async def job_guard_sweep() -> None:
         if not os.environ.get("ADSTERRA_API_KEY"):
             log.debug("cron.guard_sweep: ADSTERRA_API_KEY unset, skipping")
             return
-        from ghosttraffic.metrics.adsterra import AdsterraClient
-        from ghosttraffic.metrics.guard import sweep_all
-        client = AdsterraClient()
-        results = await sweep_all(client)
+        # The guard's real API is a class with sweep(session, campaign_ids).
+        # Pass every known campaign so the sweep covers the whole set.
+        from ghosttraffic.metrics.guard import MetricsGuard
+        from ghosttraffic.campaigns.store import CampaignStore
+        from ghosttraffic.db.session import db_session
+        cids = [c.id for c in CampaignStore().list()]
+        if not cids:
+            log.debug("cron.guard_sweep: no campaigns registered")
+            return
+        with db_session() as session:
+            results = await MetricsGuard().sweep(session, cids)
         log.info("cron.guard_sweep: evaluated %d campaigns",
                  len(results))
     except Exception as e:
