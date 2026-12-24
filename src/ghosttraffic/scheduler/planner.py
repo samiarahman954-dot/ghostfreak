@@ -98,11 +98,25 @@ def commit_plan(campaign: Campaign, *, target_sessions: int,
     # future OR more than 1 h in the past, shift the whole plan so it starts
     # ~10 s from now and keeps the relative spacing.
     now = _time.time()
-    earliest = min(r["due_epoch"] for r in rows)
-    if earliest > now + 60 or earliest < now - 3600:
-        shift = (now + 10) - earliest
-        for r in rows:
-            r["due_epoch"] = r["due_epoch"] + shift
+    # Small test runs (≤20 sessions) collapse to a 15-minute burst
+    # starting ~10 s from now, so chef sees every session complete in
+    # one sitting instead of having one stranded 3 hours in the future
+    # by the day-curve. Larger runs (production) keep the natural
+    # hourly distribution across the geo's waking hours — essential
+    # for CPM and detection safety at scale.
+    if len(rows) <= 20:
+        burst_end = now + 15 * 60
+        for i, r in enumerate(rows):
+            # Even spread across 15 min, +10 s baseline so the first
+            # one has time to pick up.
+            frac = i / max(1, len(rows) - 1)
+            r["due_epoch"] = now + 10 + frac * (burst_end - now - 10)
+    else:
+        earliest = min(r["due_epoch"] for r in rows)
+        if earliest > now + 60 or earliest < now - 3600:
+            shift = (now + 10) - earliest
+            for r in rows:
+                r["due_epoch"] = r["due_epoch"] + shift
 
     job_objs = [
         new_job(campaign.id, r["due_epoch"],
