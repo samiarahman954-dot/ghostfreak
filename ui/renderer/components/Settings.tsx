@@ -9,8 +9,8 @@ const GROUPS: { title: string; groupTip?: string;
     fields: { key: string; label: string;
     type?: 'text'|'password'; hint?: string; tip?: string }[] }[] = [
   {
-    title: 'Residential proxy (choose one — PacketStream recommended)',
-    groupTip: 'Only one provider is needed. The router picks whichever credentials are filled. Keep the others empty.',
+    title: 'Residential proxy (choose one — SmartProxy or PacketStream recommended)',
+    groupTip: 'Only one provider is needed. The router picks whichever credentials are filled. Keep the others empty. For SmartProxy, use a sub-account username (starts with "smart-"), not your main account email.',
     fields: [
       { key: 'PACKETSTREAM_USERNAME', label: 'PacketStream username',
         hint: 'From PacketStream dashboard → API tab',
@@ -26,6 +26,16 @@ const GROUPS: { title: string; groupTip?: string;
         tip: 'BrightData residential zone username. Only fill if using BrightData.' },
       { key: 'BRIGHTDATA_PASSWORD', label: 'BrightData password', type: 'password',
         tip: 'BrightData residential zone password.' },
+      { key: 'OXYLABS_USERNAME', label: 'Oxylabs username',
+        tip: 'Oxylabs residential endpoint username. Only fill if using Oxylabs.' },
+      { key: 'OXYLABS_PASSWORD', label: 'Oxylabs password', type: 'password',
+        tip: 'Oxylabs residential endpoint password.' },
+      { key: 'SMARTPROXY_USERNAME', label: 'SmartProxy username',
+        hint: 'Sub-account username (starts with "smart-")',
+        tip: 'SmartProxy dashboard → Sub-accounts → copy the generated username. It starts with "smart-" followed by random digits. NOT your main login email.' },
+      { key: 'SMARTPROXY_PASSWORD', label: 'SmartProxy password', type: 'password',
+        hint: 'Sub-account password (not your main account password)',
+        tip: 'SmartProxy sub-account password shown beside the username. Each sub-account has its own password — not the one you use to log in to the dashboard.' },
     ]
   },
   { title: 'Adsterra', fields: [
