@@ -68,6 +68,65 @@ _STEALTH_TEMPLATE = r"""
     });
   } catch(e){}
 
+  // ---- performance.memory (Chromium-only API) ----------------------------
+  // Non-Chrome browsers never expose performance.memory. Under Safari/
+  // Firefox UA, its presence is a clear mismatch — any detector doing
+  // 'memory' in performance spots it.
+  try {
+    const br1 = PROFILE.browser;
+    if (br1 === 'safari' || br1 === 'safari_ios' || br1 === 'firefox') {
+      try { delete window.performance.memory; } catch(e){}
+      try {
+        Object.defineProperty(Performance.prototype, 'memory', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+    }
+  } catch(e){}
+
+  // ---- Notification + WebGPU + pdfViewerEnabled (non-Chrome) -------------
+  // Notification class absent on iOS Safari. WebGPU limited on Safari.
+  // pdfViewerEnabled follows browser, not engine.
+  try {
+    const br2 = PROFILE.browser;
+    if (br2 === 'safari_ios') {
+      try {
+        Object.defineProperty(window, 'Notification', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      try { delete navigator.gpu; } catch(e){}
+      try {
+        Object.defineProperty(Navigator.prototype, 'gpu', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+    }
+    // pdfViewerEnabled: true for desktop Chrome/Firefox/Safari, false
+    // for mobile browsers.
+    const pdfEnabled = PROFILE.device_type !== 'mobile';
+    try {
+      Object.defineProperty(Navigator.prototype, 'pdfViewerEnabled', {
+        get: () => pdfEnabled, configurable: true,
+      });
+    } catch(e){}
+  } catch(e){}
+
+  // ---- window.outer dimensions (headless 0 → viewport) -------------------
+  // Headless Chromium reports outerWidth=0 and outerHeight=0. Real
+  // browser windows have outerWidth >= innerWidth. Normalize to
+  // viewport + chrome height (~85px) so headless doesn't betray itself.
+  try {
+    if (window.outerWidth === 0 || window.outerHeight === 0) {
+      Object.defineProperty(window, 'outerWidth', {
+        get: () => window.innerWidth, configurable: true,
+      });
+      Object.defineProperty(window, 'outerHeight', {
+        get: () => window.innerHeight + 85, configurable: true,
+      });
+    }
+  } catch(e){}
+
   // ---- window.chrome / navigator.connection removal (non-Chromium) --------
   // Real Safari and Firefox don't expose window.chrome or
   // navigator.connection. Chromium engine has both natively — any
