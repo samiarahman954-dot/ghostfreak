@@ -147,7 +147,28 @@ def _atomic_write(path: Path, content: str) -> None:
         tmp.chmod(0o600)
     except OSError:
         pass  # Windows ignores
-    os.replace(tmp, path)
+    # Windows file-lock retry: Defender / Search indexer briefly opens
+    # the new tmp file for scanning, which makes os.replace() raise
+    # PermissionError("The process cannot access the file because it is
+    # being used by another process."). Retry a few times with a short
+    # back-off so a single settings Save doesn't fail just because
+    # chef's AV got there first. 400ms total worst case.
+    import time
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:
+            last_err = e
+            time.sleep(0.08)
+    # Give up — clean up the orphan tmp and raise the original error so
+    # chef sees why the save failed.
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    raise last_err  # type: ignore[misc]
 
 
 def _mask(k: str, v: str) -> str:
