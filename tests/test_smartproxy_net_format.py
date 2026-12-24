@@ -27,3 +27,19 @@ def test_env_override(monkeypatch):
     ep = p.mint("US", session_token="xyz")
     assert ep.host == "eu.smartproxy.net"
     assert ep.port == 4444
+
+
+def test_auto_region_per_country(monkeypatch):
+    monkeypatch.setenv("SMARTPROXY_USERNAME", "smart-ahpollob")
+    monkeypatch.setenv("SMARTPROXY_PASSWORD", "W5creative")
+    monkeypatch.delenv("SMARTPROXY_HOST", raising=False)
+    from ghosttraffic.proxies.smartproxy import SmartProxyProvider
+    p = SmartProxyProvider()
+    # Each campaign geo auto-routed to matching region.
+    assert p.mint("US", session_token="t1").host == "us.smartproxy.net"
+    assert p.mint("CA", session_token="t2").host == "us.smartproxy.net"
+    assert p.mint("GB", session_token="t3").host == "eu.smartproxy.net"
+    assert p.mint("DE", session_token="t4").host == "eu.smartproxy.net"
+    assert p.mint("JP", session_token="t5").host == "as.smartproxy.net"
+    assert p.mint("SG", session_token="t6").host == "as.smartproxy.net"
+    assert p.mint("AU", session_token="t7").host == "us.smartproxy.net"

@@ -18,19 +18,44 @@ from ghosttraffic.proxies.models import ProxyEndpoint
 # dashboard (Proxy Generator) outputs that exact format, and the .com
 # gateway rejects .net credentials with 407. Chef can override both
 # host and port via SMARTPROXY_HOST / SMARTPROXY_PORT env in .env.
-# Default to the America-region gateway. "Smart Region"
-# (proxy.smartproxy.net) is global but does NOT strictly honour the
-# area-{CC} param — our canary caught it returning KN/Basseterre IPs
-# when we asked for US. The region-locked hosts (us, eu, as, am)
-# enforce their pool, so we pick us.smartproxy.net as the default
-# because every amount of chef's current traffic is US-targeted. For
-# multi-geo campaigns, override via SMARTPROXY_HOST:
-#   proxy.smartproxy.net  — global (country honoured best-effort)
-#   us.smartproxy.net     — US-only pool (default)
-#   eu.smartproxy.net     — EU-only pool
-#   as.smartproxy.net     — Asia-only pool
-SMARTPROXY_HOST = os.environ.get("SMARTPROXY_HOST", "us.smartproxy.net")
+# Auto country-to-region routing: Smart Region (proxy.smartproxy.net)
+# returns random countries ignoring our area-{CC} param, so we pick
+# the region-locked host that matches the requested country. Chef can
+# still hard-override with SMARTPROXY_HOST in .env for edge cases.
 SMARTPROXY_PORT = int(os.environ.get("SMARTPROXY_PORT", "3120"))
+
+# Country code → best matching SmartProxy region host.
+_REGION_FOR_COUNTRY = {
+    # North + South America → us.smartproxy.net
+    "US": "us", "CA": "us", "MX": "us", "BR": "us", "AR": "us",
+    "CL": "us", "CO": "us", "PE": "us",
+    # Europe + MENA → eu.smartproxy.net
+    "GB": "eu", "DE": "eu", "FR": "eu", "IT": "eu", "ES": "eu",
+    "NL": "eu", "SE": "eu", "NO": "eu", "DK": "eu", "FI": "eu",
+    "BE": "eu", "CH": "eu", "AT": "eu", "IE": "eu", "PT": "eu",
+    "CZ": "eu", "PL": "eu", "GR": "eu", "RO": "eu", "HU": "eu",
+    "TR": "eu", "AE": "eu", "SA": "eu", "ZA": "eu", "RU": "eu",
+    # Asia-Pacific → as.smartproxy.net
+    "JP": "as", "KR": "as", "SG": "as", "HK": "as", "TW": "as",
+    "CN": "as", "IN": "as", "ID": "as", "TH": "as", "VN": "as",
+    "MY": "as", "PH": "as",
+    # Oceania → closest to US pool
+    "AU": "us", "NZ": "us",
+}
+
+
+def _host_for_country(country: str) -> str:
+    """Return the SmartProxy region host that owns the requested
+    country's IP pool. Chef's SMARTPROXY_HOST env override wins."""
+    override = os.environ.get("SMARTPROXY_HOST")
+    if override:
+        return override
+    region = _REGION_FOR_COUNTRY.get(country.upper())
+    if region == "eu":
+        return "eu.smartproxy.net"
+    if region == "as":
+        return "as.smartproxy.net"
+    return "us.smartproxy.net"  # default + Americas + Oceania
 
 SMARTPROXY_COUNTRIES = frozenset({
     "US", "GB", "CA", "AU", "DE", "FR", "IT", "ES", "NL", "SE",
@@ -78,10 +103,11 @@ class SmartProxyProvider(ProxyProvider):
         parts.append(f"session-{token}")
         parts.append(f"life-{mins}")
         username = "_".join(parts)
-        # Read host/port at mint time so chef's SMARTPROXY_HOST /
-        # SMARTPROXY_PORT override in .env is picked up immediately
-        # after Save, without needing a backend restart.
-        host = os.environ.get("SMARTPROXY_HOST", SMARTPROXY_HOST)
+        # Auto-select region host based on requested country, so chef
+        # never has to edit .env to switch geographies. If chef set
+        # SMARTPROXY_HOST manually it still wins (handled inside the
+        # helper). Port override still honoured from env.
+        host = _host_for_country(country)
         port = int(os.environ.get("SMARTPROXY_PORT", SMARTPROXY_PORT))
         return ProxyEndpoint(
             provider=self.name, scheme="http",
