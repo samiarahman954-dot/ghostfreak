@@ -5,6 +5,10 @@ from typing import Any
 import httpx
 
 from ghosttraffic.proxies.models import CanaryResult, ProxyEndpoint
+from ghosttraffic.stealth_native import (
+    ImpersonateClient, curl_impersonate_available,
+    curl_cffi_available, cffi_get,
+)
 
 IP_INFO_ENDPOINTS = (
     "https://ipinfo.io/json",
@@ -41,6 +45,45 @@ def _norm_city(s: str | None) -> str:
 
 
 def _probe(url: str, proxy_url: str, timeout: float = 15.0) -> dict[str, Any]:
+    """Probe an IP-info endpoint through the proxy. 3-tier TLS strategy:
+
+      1. curl_cffi (preferred — Python-wrapped, works on Windows, Chrome TLS)
+      2. curl-impersonate binary (Linux/macOS dev, Chrome TLS)
+      3. httpx (last resort, Python's default TLS)
+
+    Why Chrome TLS matters here: if the proxy sees non-Chrome TLS from our
+    own canary check, that's a bot-shaped request flowing through chef's
+    residential IP. Advanced proxy anti-fraud (SmartProxy/BrightData) could
+    flag the IP as "mixed-browser-user" which hurts its reputation for the
+    chef's actual Playwright/Patchright traffic that follows.
+    """
+    # Tier 1: curl_cffi (Python-native, cross-platform)
+    if curl_cffi_available():
+        try:
+            r = cffi_get(url, proxy=proxy_url, timeout=timeout,
+                         headers={"User-Agent": "Mozilla/5.0"})
+            if 200 <= r.status_code < 400:
+                ct = r.headers.get("content-type", "")
+                if "json" in ct or url.endswith("json"):
+                    return r.json()
+                return {"ip": r.text.strip()}
+        except Exception:
+            pass
+
+    # Tier 2: curl-impersonate binary
+    if curl_impersonate_available():
+        try:
+            client = ImpersonateClient(timeout_s=timeout, proxy=proxy_url)
+            r = client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status >= 200 and r.status < 400:
+                try:
+                    return r.json()
+                except Exception:
+                    return {"ip": r.text().strip()}
+        except Exception:
+            pass
+
+    # Tier 3: httpx fallback (last resort — Python TLS fingerprint)
     with httpx.Client(proxy=proxy_url, timeout=timeout, trust_env=False,
                       headers={"User-Agent": "Mozilla/5.0"}) as c:
         r = c.get(url)
@@ -51,13 +94,24 @@ def _probe(url: str, proxy_url: str, timeout: float = 15.0) -> dict[str, Any]:
 
 
 def _dns_resolver_check(proxy_url: str) -> tuple[bool, str | None]:
+    """Compare direct-IP vs via-proxy-IP against Cloudflare's trace.
+    If they match, the proxy is leaking the real IP. Prefers curl_cffi
+    so Cloudflare doesn't see a Python-TLS user hitting its edge."""
     try:
-        with httpx.Client(timeout=10.0, trust_env=False) as direct:
-            direct_r = direct.get("https://1.1.1.1/cdn-cgi/trace")
-            direct_ip = _parse_trace_ip(direct_r.text)
-        with httpx.Client(proxy=proxy_url, timeout=12.0, trust_env=False) as via:
-            via_r = via.get("https://1.1.1.1/cdn-cgi/trace")
-            via_ip = _parse_trace_ip(via_r.text)
+        if curl_cffi_available():
+            d_r = cffi_get("https://1.1.1.1/cdn-cgi/trace", timeout=10.0)
+            direct_ip = _parse_trace_ip(d_r.text)
+            v_r = cffi_get("https://1.1.1.1/cdn-cgi/trace",
+                           proxy=proxy_url, timeout=12.0)
+            via_ip = _parse_trace_ip(v_r.text)
+        else:
+            with httpx.Client(timeout=10.0, trust_env=False) as direct:
+                direct_r = direct.get("https://1.1.1.1/cdn-cgi/trace")
+                direct_ip = _parse_trace_ip(direct_r.text)
+            with httpx.Client(proxy=proxy_url, timeout=12.0,
+                              trust_env=False) as via:
+                via_r = via.get("https://1.1.1.1/cdn-cgi/trace")
+                via_ip = _parse_trace_ip(via_r.text)
     except Exception:
         return False, None
     if not direct_ip or not via_ip:

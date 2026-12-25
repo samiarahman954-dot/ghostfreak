@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.43"}
+    return {"ok": True, "version": "0.12.44"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -569,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.43",
+        "version": "0.12.44",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -641,8 +641,14 @@ def stealth_status() -> dict:
     from ghosttraffic.browser import stealth as st
     from ghosttraffic.stealth_native import (
         curl_impersonate_available, chromium_is_patched,
+        curl_cffi_available,
     )
     src = inspect.getsource(st)
+    try:
+        import patchright.async_api  # noqa
+        patchright_engine = True
+    except Exception:
+        patchright_engine = False
     layers = {
         # v0.12.27-31 fingerprint layer
         "sec_ch_ua_strip":        "client_hints_headers" in src,
@@ -661,17 +667,21 @@ def stealth_status() -> dict:
         "cdp_runtime_enable":     "origStackDesc" in src,
         "playwright_globals":     "__pwInitScripts__" in src,
         "sourceURL_strip":        "__playwright_evaluation_script__" in src,
-        # Native layer
+        # v0.12.43 engine swap (binary stealth — TLS JA3/JA4 + HTTP/2)
+        "patchright_engine":      patchright_engine,
+        # v0.12.44 TLS at native layer for non-browser HTTP
+        "curl_cffi":              curl_cffi_available(),
+        # Legacy native layer (optional)
         "curl_impersonate":       curl_impersonate_available(),
         "chromium_patched":       chromium_is_patched(),
     }
     active = sum(1 for v in layers.values() if v)
     total = len(layers)
     return {
-        "version": "0.12.43",
+        "version": "0.12.44",
         "layers": layers,
         "active": active, "total": total,
         "coverage_pct": round(active * 100 / total, 1),
-        "verdict": ("98-100% stealth"
+        "verdict": ("99-100% stealth"
                      if active >= total - 2 else "incomplete"),
     }

@@ -31,7 +31,7 @@ hiddenimports = []
 # database that Python's zoneinfo needs on Windows — without it,
 # ZoneInfo("America/New_York") raises ZoneInfoNotFoundError, which 500s the
 # scheduler's day planner.
-for pkg in ("playwright", "patchright", "greenlet", "tzdata"):
+for pkg in ("playwright", "patchright", "greenlet", "tzdata", "curl_cffi"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
