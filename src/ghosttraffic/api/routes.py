@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.45"}
+    return {"ok": True, "version": "0.12.46"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -569,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.45",
+        "version": "0.12.46",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -649,13 +649,14 @@ def stealth_status() -> dict:
         patchright_engine = True
     except Exception:
         patchright_engine = False
-    layers = {
+    # Required layers — must all be active for a proper stealth deploy.
+    required = {
         # v0.12.27-31 fingerprint layer
         "sec_ch_ua_strip":        "client_hints_headers" in src,
         "userAgentData_delete":   "delete Navigator.prototype.userAgentData" in src,
         "window_chrome_shim":     "chrome.runtime" in src,
         "navigator_connection":   "connection" in src,
-        "webgl_vendor_spoof":     "UNMASKED_VENDOR" in src,
+        "webgl_vendor_spoof":     "webgl_unmasked_vendor" in src,
         "canvas_noise":           "toDataURL" in src,
         "audio_noise":            "AudioContext" in src,
         "webrtc_leak_block":      "RTCPeerConnection" in src,
@@ -671,17 +672,32 @@ def stealth_status() -> dict:
         "patchright_engine":      patchright_engine,
         # v0.12.44 TLS at native layer for non-browser HTTP
         "curl_cffi":              curl_cffi_available(),
-        # Legacy native layer (optional)
-        "curl_impersonate":       curl_impersonate_available(),
-        "chromium_patched":       chromium_is_patched(),
     }
-    active = sum(1 for v in layers.values() if v)
-    total = len(layers)
+    # Optional bonus layers — present on Linux dev machines where the
+    # extra native binaries were installed. Not required for production
+    # stealth (patchright chromium + curl_cffi already cover these paths).
+    optional = {
+        "curl_impersonate_binary":  curl_impersonate_available(),
+        "rebrowser_chromium":       chromium_is_patched(),
+    }
+    all_layers = {**required, **optional}
+    req_active = sum(1 for v in required.values() if v)
+    req_total = len(required)
+    opt_active = sum(1 for v in optional.values() if v)
+    coverage = round(req_active * 100 / req_total, 1)
+    if req_active == req_total:
+        verdict = "99-100% stealth — all required layers active"
+    elif req_active >= req_total - 1:
+        verdict = "98% stealth — one required layer inactive"
+    else:
+        verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.45",
-        "layers": layers,
-        "active": active, "total": total,
-        "coverage_pct": round(active * 100 / total, 1),
-        "verdict": ("99-100% stealth"
-                     if active >= total - 2 else "incomplete"),
+        "version": "0.12.46",
+        "layers": all_layers,
+        "required_active": req_active,
+        "required_total": req_total,
+        "optional_active": opt_active,
+        "optional_total": len(optional),
+        "coverage_pct": coverage,
+        "verdict": verdict,
     }
