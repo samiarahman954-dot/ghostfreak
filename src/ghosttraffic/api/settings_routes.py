@@ -304,18 +304,41 @@ def test_proxy(req: ProxyTestRequest) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"provider init failed: "
                                         f"{type(e).__name__}: {e}"}
-    try:
-        endpoint = provider.mint(req.country, city=None,
-                                  session_token="test_connection")
-    except Exception as e:
-        return {"ok": False, "provider": provider_name,
-                "error": f"mint failed (credentials missing?): "
-                          f"{type(e).__name__}: {e}"}
-    try:
-        res = _verify(endpoint, expected_country=req.country)
-    except Exception as e:
-        return {"ok": False, "provider": provider_name,
-                "error": f"probe crashed: {type(e).__name__}: {e}"}
+    # v0.12.65 — residential proxy pools (SmartProxy especially)
+    # occasionally return a territory IP (AS/GU/PR/VI/MP for US,
+    # IM/GG/JE for GB, etc.) even when the plan DOES cover the
+    # requested country — it's a pool-rotation artefact, not a
+    # plan issue. A single probe can fail even on a healthy plan.
+    # Retry up to 3 times with fresh session tokens; only report
+    # mismatch when every retry failed.
+    import secrets as _sec
+    tries = 3
+    res = None
+    endpoint = None
+    attempts: list[str] = []
+    for attempt in range(1, tries + 1):
+        tok = f"test{_sec.token_hex(3)}"  # 10 alnum, within SmartProxy 4–12
+        try:
+            endpoint = provider.mint(req.country, city=None,
+                                      session_token=tok)
+        except Exception as e:
+            return {"ok": False, "provider": provider_name,
+                    "error": f"mint failed (credentials missing?): "
+                              f"{type(e).__name__}: {e}"}
+        try:
+            res = _verify(endpoint, expected_country=req.country)
+        except Exception as e:
+            return {"ok": False, "provider": provider_name,
+                    "error": f"probe crashed: {type(e).__name__}: {e}"}
+        if res.ok:
+            break  # perfect probe, stop retrying
+        # record what we got on this attempt for the hint
+        attempts.append(f"{res.country or '?'}/{res.ip or '?'}")
+        # Only retry on country mismatch — 407/timeout/datacenter etc.
+        # don't improve with more tries, so fail fast on those.
+        country_ok = (not res.country) or res.country == req.country.upper()
+        if country_ok:
+            break
 
     # v0.12.64 — surface the exact sub-account username and proxy host
     # used for the test, so chef can diff against the SmartProxy
@@ -338,13 +361,16 @@ def test_proxy(req: ProxyTestRequest) -> dict:
             "CN": "China", "BR": "Brazil",
         }
         name = _COUNTRY_NAMES.get(actual, actual)
+        tried_str = " → ".join(attempts) if attempts else actual
         hint = (
-            f"Got {actual} ({name}) instead of {req.country}. "
-            f"Sub-account used: '{used_user}' on host '{used_host}'. "
-            f"Open SmartProxy dashboard → Proxy Setup → copy the "
-            f"Username field EXACTLY. If the username is correct, "
-            f"your plan may not include the {req.country} pool "
-            f"(check Plans / Add Geo in your SmartProxy account)."
+            f"Got {actual} ({name}) instead of {req.country} after "
+            f"{tries} tries ({tried_str}). "
+            f"Sub-account: '{used_user}' · host: '{used_host}'. "
+            f"If ALL tries returned a non-{req.country} IP, your "
+            f"SmartProxy plan likely doesn't include the {req.country} "
+            f"pool (dashboard → Plans / Add Geo). "
+            f"If the username looks wrong, dashboard → Proxy Setup → "
+            f"copy Username EXACTLY and paste in Settings."
         )
 
     return {
@@ -359,6 +385,8 @@ def test_proxy(req: ProxyTestRequest) -> dict:
         "issues": res.issues,
         "sub_account_used": used_user,
         "host_used": used_host,
+        "tries": tries,
+        "attempts": attempts,
         "hint": hint,
     }
 

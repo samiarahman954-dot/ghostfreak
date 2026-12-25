@@ -79,9 +79,36 @@ class ProxyRouter:
             if not verify_leak:
                 return self._finish(profile_id, endpoint)
 
+            # v0.12.65 — residential pools occasionally rotate to a
+            # territory IP (US→AS/GU/PR/VI, GB→IM/GG/JE). The plan is
+            # fine, the pool is fine, it's just one unlucky IP. Retry
+            # up to 3 times with fresh session tokens on country
+            # mismatch BEFORE declaring the provider dead for this
+            # profile. Permanent errors (407, timeout, datacenter)
+            # fail immediately — those don't improve with retries.
             canary = verify(endpoint, expected_country=country,
                             expected_isp=expected_isp,
                             expected_city=verify_city or city)
+            if (not canary.ok) and canary.country \
+                    and canary.country != country.upper() \
+                    and not canary.is_datacenter \
+                    and not any("407" in str(i) or "auth" in str(i).lower()
+                                or "timeout" in str(i).lower()
+                                for i in canary.issues):
+                import secrets as _sec
+                for _ in range(2):  # 2 retries = 3 total attempts
+                    retry_token = f"r{_sec.token_hex(3)}"
+                    try:
+                        endpoint = provider.mint(country=country, city=city,
+                                                  session_token=retry_token,
+                                                  ttl_seconds=ttl)
+                    except Exception:
+                        break
+                    canary = verify(endpoint, expected_country=country,
+                                    expected_isp=expected_isp,
+                                    expected_city=verify_city or city)
+                    if canary.ok:
+                        break
             key = f"{provider.name}:{country}"
             self._store.health_mark(key, canary.ok)
             breaker.record(provider.name, country, canary.ok)
