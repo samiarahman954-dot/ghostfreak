@@ -183,6 +183,11 @@ def _maybe_alert_proxy_auth(provider: str, country: str,
     if now - last < _AUTH_ALERT_COOLDOWN_S:
         return
     _last_auth_alert[provider] = now
+    # v0.12.49: evict stale entries (> 24h) so the dict stays tiny
+    # even under long-running sessions with many providers.
+    stale_cutoff = now - 24 * 3600
+    for stale_key in [k for k, t in _last_auth_alert.items() if t < stale_cutoff]:
+        _last_auth_alert.pop(stale_key, None)
     msg = (f"Proxy AUTH FAIL: provider={provider} country={country} — "
            f"check SmartProxy user/password in Settings. "
            f"Detail: {issues[0] if issues else 'unknown'}")

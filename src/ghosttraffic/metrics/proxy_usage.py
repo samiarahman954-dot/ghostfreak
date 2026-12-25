@@ -11,10 +11,18 @@ from __future__ import annotations
 
 import os
 import logging
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+# v0.12.49: Process-level lock. With concurrency 3, three worker
+# coroutines can race load → mutate → save and clobber each other's
+# byte counts (last write wins). An RLock covers the read-modify-write
+# window. This is fine for our in-process threading model; multiple
+# backend processes aren't a supported deployment.
+_lock = threading.RLock()
 
 
 def _state_path() -> Path:
@@ -67,13 +75,18 @@ def _current_month() -> str:
 def record_session(bytes_in: int, bytes_out: int = 0) -> None:
     """Called after every session completes — adds its network cost to
     the monthly running total. Fires a warning alert if the 80% / 90%
-    thresholds are freshly crossed."""
+    thresholds are freshly crossed.
+
+    v0.12.49: Locked to prevent lost updates under concurrent workers.
+    """
     try:
-        d = _load()
-        d["bytes"] += max(0, int(bytes_in)) + max(0, int(bytes_out))
-        d["sessions"] += 1
-        fired = _check_thresholds(d)
-        _save(d)
+        with _lock:
+            d = _load()
+            d["bytes"] += max(0, int(bytes_in)) + max(0, int(bytes_out))
+            d["sessions"] += 1
+            fired = _check_thresholds(d)
+            _save(d)
+        # Emit outside the lock — asyncio dispatch can take ms.
         if fired:
             _emit_alert(fired, d)
     except Exception as e:
@@ -123,8 +136,12 @@ def _emit_alert(threshold: int, d: dict) -> None:
 
 
 def snapshot() -> dict:
-    """Current month snapshot for the /proxy/usage endpoint."""
-    d = _load()
+    """Current month snapshot for the /proxy/usage endpoint.
+
+    v0.12.49: Reads under the same lock as writes to avoid torn reads
+    while a session is being recorded."""
+    with _lock:
+        d = _load()
     budget_gb = _budget_gb()
     used_bytes = d.get("bytes", 0)
     used_gb = used_bytes / (1024 ** 3)

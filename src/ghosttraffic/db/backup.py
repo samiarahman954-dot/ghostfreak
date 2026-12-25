@@ -101,8 +101,40 @@ def make_backup() -> Path | None:
                     break
                 wf.write(chunk)
     log.info("backup: wrote %s (%d bytes)", dst.name, dst.stat().st_size)
+    # v0.12.49: verify the backup is readable and has the tables we
+    # expect. A silent-corruption backup is worse than none — chef
+    # would only find out at restore time.
+    try:
+        _verify_backup(dst)
+    except Exception as e:
+        log.error("backup: integrity check FAILED on %s: %r", dst.name, e)
+        # Keep the file for chef's inspection but surface the error so
+        # the cron report is accurate.
+        raise
     _prune()
     return dst
+
+
+def _verify_backup(path: Path) -> None:
+    """Open the fresh backup and run `PRAGMA integrity_check` + a
+    basic SELECT on a core table. Raises on any sign of corruption."""
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    try:
+        cur = conn.cursor()
+        row = cur.execute("PRAGMA integrity_check").fetchone()
+        if not row or row[0] != "ok":
+            raise RuntimeError(
+                f"integrity_check returned {row!r}, expected 'ok'")
+        # Spot-check that at least one of our tables is reachable so
+        # a zero-byte "pass" isn't mistaken for a healthy backup.
+        tables = [r[0] for r in cur.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()]
+        if not tables:
+            raise RuntimeError("backup contains no user tables")
+    finally:
+        conn.close()
 
 
 def _prune() -> None:
