@@ -435,7 +435,14 @@ function ProxyTesters({ values, dirty }:
                     ? <>✓ {r.ip}<br/>{r.actual_country || '?'} · {r.isp
                         ? r.isp.slice(0, 20) : ''}</>
                     : <>✗ {(r.error || (r.issues && r.issues[0])
-                           || 'failed').slice(0, 80)}</>}
+                           || 'failed').slice(0, 80)}
+                       {r.hint && (
+                         <div className="mt-1 pt-1 border-t
+                                         border-red-800 text-[9px]
+                                         leading-tight">
+                           {r.hint}
+                         </div>
+                       )}</>}
                 </div>
               )}
             </div>

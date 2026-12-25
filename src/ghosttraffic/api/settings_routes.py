@@ -316,6 +316,37 @@ def test_proxy(req: ProxyTestRequest) -> dict:
     except Exception as e:
         return {"ok": False, "provider": provider_name,
                 "error": f"probe crashed: {type(e).__name__}: {e}"}
+
+    # v0.12.64 — surface the exact sub-account username and proxy host
+    # used for the test, so chef can diff against the SmartProxy
+    # dashboard's "Proxy Setup" tab when a country mismatch comes back.
+    used_user = endpoint.username.split("_")[0] if endpoint.username else ""
+    used_host = endpoint.host
+
+    # Country-mismatch diagnosis: translate the ISO code chef is
+    # seeing into a readable hint so they can act without decoding
+    # "AS = American Samoa" themselves.
+    hint = None
+    actual = res.country or ""
+    if actual and actual != req.country.upper():
+        _COUNTRY_NAMES = {
+            "AS": "American Samoa", "GU": "Guam", "PR": "Puerto Rico",
+            "VI": "US Virgin Islands", "MP": "Northern Mariana Islands",
+            "CA": "Canada", "MX": "Mexico", "GB": "United Kingdom",
+            "DE": "Germany", "FR": "France", "RU": "Russia",
+            "IN": "India", "JP": "Japan", "KR": "South Korea",
+            "CN": "China", "BR": "Brazil",
+        }
+        name = _COUNTRY_NAMES.get(actual, actual)
+        hint = (
+            f"Got {actual} ({name}) instead of {req.country}. "
+            f"Sub-account used: '{used_user}' on host '{used_host}'. "
+            f"Open SmartProxy dashboard → Proxy Setup → copy the "
+            f"Username field EXACTLY. If the username is correct, "
+            f"your plan may not include the {req.country} pool "
+            f"(check Plans / Add Geo in your SmartProxy account)."
+        )
+
     return {
         "ok": bool(res.ok),
         "provider": provider_name,
@@ -326,6 +357,9 @@ def test_proxy(req: ProxyTestRequest) -> dict:
         "isp": res.isp,
         "asn": res.asn,
         "issues": res.issues,
+        "sub_account_used": used_user,
+        "host_used": used_host,
+        "hint": hint,
     }
 
 
