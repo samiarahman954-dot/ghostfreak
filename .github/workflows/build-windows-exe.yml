@@ -10,6 +10,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: write   # softprops/action-gh-release needs this to create releases
+
 jobs:
   build:
     runs-on: windows-2022
@@ -112,15 +115,33 @@ jobs:
         run: npx electron-builder --win --x64 --publish never
 
       - name: Upload installer artifact
+        # v0.12.52: 1-day retention so the free-tier artifact quota
+        # (500 MB) can't fill up after a few builds. Chef should grab
+        # the GitHub Release instead for anything longer-lived.
         uses: actions/upload-artifact@v4
         with:
           name: GhostTraffic-Setup-Windows
           path: ui/dist-installer/*.exe
           if-no-files-found: error
+          retention-days: 1
+        continue-on-error: true
 
-      - name: Attach to GitHub Release (tag builds)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Read version from pyproject
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content pyproject.toml | Select-String '^version = "(.+?)"').Matches[0].Groups[1].Value
+          Write-Output "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Attach to GitHub Release (every main push)
+        # v0.12.52: Auto-create / update a vX.Y.Z release tagged after
+        # pyproject's version, so installers always land on a stable URL
+        # without needing a manual tag push, AND without eating the
+        # 500 MB artifact quota (release assets are not metered).
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: v${{ steps.ver.outputs.version }}
           files: ui/dist-installer/*.exe
           generate_release_notes: true
+          fail_on_unmatched_files: true
