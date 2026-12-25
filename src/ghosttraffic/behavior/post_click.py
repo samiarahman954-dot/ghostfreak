@@ -117,7 +117,7 @@ async def simulate_landing_behavior(actor: "Actor", *,
 
     # Hover CTA buttons.
     try:
-        from playwright.async_api import JSHandle
+        from patchright.async_api import JSHandle
         handles = await _find_cta_elements(actor)
         if isinstance(handles, JSHandle):
             # Convert JS array → Python list of ElementHandles

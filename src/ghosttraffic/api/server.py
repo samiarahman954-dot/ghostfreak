@@ -28,38 +28,41 @@ install_handler()
 
 
 def _ensure_playwright_chromium() -> None:
-    """Install Playwright's chromium if it's missing. Multiple strategies, in
-    order of preference:
-      1. Bundled: when GT_PLAYWRIGHT_BUNDLED=1 (set by backend_entry.py for
-         PyInstaller builds), skip entirely — chromium ships inside the installer.
-      2. Normal python: shell out to `python -m playwright install chromium`.
-      3. Frozen (PyInstaller): invoke playwright's node driver directly,
-         which IS bundled by our spec. Never uses sys.executable, which in a
-         frozen build is the backend exe and can't take -m."""
+    """Install Patchright's chromium if it's missing. Patchright is a
+    Playwright-compatible fork with binary-level stealth patches
+    (JA3-correct TLS, CDP leak defences, no sourceURL tells).
+
+    Multiple strategies, in order of preference:
+      1. Bundled: when GT_PLAYWRIGHT_BUNDLED=1 (set by backend_entry.py
+         for PyInstaller builds), skip entirely — chromium ships inside
+         the installer.
+      2. Normal python: shell out to `python -m patchright install chromium`.
+      3. Frozen (PyInstaller): invoke patchright's node driver directly.
+    """
     marker = Path.home() / ".ghosttraffic" / ".pw_installed"
     if os.environ.get("GT_PLAYWRIGHT_BUNDLED") == "1":
         marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("bundled")
+        marker.write_text("bundled-patchright")
         return
     if marker.exists():
         return
     marker.parent.mkdir(parents=True, exist_ok=True)
     try:
         if getattr(sys, "frozen", False):
-            # Frozen: use the node driver directly.
-            from playwright._impl._driver import compute_driver_executable  # type: ignore
+            # Frozen: use patchright's node driver directly.
+            from patchright._impl._driver import compute_driver_executable  # type: ignore
             driver_exe, driver_cli = compute_driver_executable()
             subprocess.run([str(driver_exe), str(driver_cli),
                             "install", "chromium"], check=True, timeout=600)
         else:
             subprocess.run(
-                [sys.executable, "-m", "playwright", "install", "chromium"],
+                [sys.executable, "-m", "patchright", "install", "chromium"],
                 check=True, timeout=600,
             )
-        marker.write_text("ok")
+        marker.write_text("ok-patchright")
     except Exception as e:
-        log.warning("playwright install failed: %r (sessions will error until "
-                    "a chromium is installed manually)", e)
+        log.warning("patchright install failed: %r (sessions will error "
+                    "until a chromium is installed manually)", e)
 
 
 @asynccontextmanager

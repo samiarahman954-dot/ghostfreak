@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext
+    from patchright.async_api import BrowserContext
 
 
 _BG_SITES = [

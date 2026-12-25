@@ -6,7 +6,7 @@ import random
 from typing import Awaitable, Callable
 from urllib.parse import urlparse
 
-from playwright.async_api import Page
+from patchright.async_api import Page
 
 
 async def goto_with_referrer(page: Page, url: str, referrer: str,
@@ -29,7 +29,7 @@ async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
     Returns True on success, False if both attempts failed. Entry
     functions should treat False as "pick another entry source"."""
     import asyncio as _aio
-    from playwright.async_api import TimeoutError as PwTimeout
+    from patchright.async_api import TimeoutError as PwTimeout
     kwargs = {"wait_until": "domcontentloaded", "timeout": timeout_ms}
     if referer:
         kwargs["referer"] = referer

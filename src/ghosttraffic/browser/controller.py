@@ -5,7 +5,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from patchright.async_api import Browser, BrowserContext, Page, async_playwright
 
 from ghosttraffic.browser import resource_blocker, sec_ch_ua_stripper
 from ghosttraffic.browser.fingerprint import derive

@@ -13,7 +13,7 @@ def score_profiles(count: int = 3, headed: bool = False) -> list[dict[str, Any]]
     Score range: 0-100. Healthy stealth stacks typically land 60-80. Below 45
     means something obvious is leaking (webdriver flag, headless UA, CDP tell,
     mismatched UA vs. chromium build)."""
-    from playwright.sync_api import sync_playwright
+    from patchright.sync_api import sync_playwright
 
     from ghosttraffic.browser.fingerprint import derive
     from ghosttraffic.browser.launcher import context_options, launch_options

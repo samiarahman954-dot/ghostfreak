@@ -4,7 +4,7 @@ import asyncio
 import logging
 import random
 
-from playwright.async_api import Page
+from patchright.async_api import Page
 
 from ghosttraffic.behavior.mouse import (
     CursorState, bezier_path, jitter_target, steps_for_distance,
