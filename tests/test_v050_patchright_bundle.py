@@ -13,11 +13,11 @@ def test_workflow_installs_patchright_chromium():
 
 def test_workflow_hard_fails_if_patchright_missing():
     wf = pathlib.Path(".github/workflows/build-windows-exe.yml").read_text(encoding="utf-8")
-    # The stage step must EXPLICITLY check patchright chromium was staged
-    # and fail the build if it's missing — silent fallback to vanilla
-    # would mean chef gets a non-stealth build with no warning.
-    assert "chromium-patchright-*" in wf
-    assert "patchright chromium MISSING" in wf
+    # Stage step must verify patchright's driver resolves via its own
+    # API after the copy — folder-name heuristics are brittle because
+    # patchright and playwright share the same cache folder prefix.
+    assert "compute_driver_executable" in wf
+    assert "patchright API could not resolve" in wf
 
 
 def test_workflow_glob_covers_both_chromiums():

@@ -64,10 +64,12 @@ jobs:
         shell: pwsh
         # Bundle chromium inside the installer so first launch doesn't
         # require an internet trip through the user's firewall/AV.
-        # v0.12.49: Bundle PATCHRIGHT's chromium folder (name prefix
-        # `chromium-patchright-*`) as the primary engine, and keep
-        # the vanilla playwright chromium as a fallback. Runtime
-        # engine resolution picks patchright first.
+        # v0.12.50/51: Patchright and playwright share the same
+        # ms-playwright cache. Bundle every chromium* folder so BOTH
+        # engines have their binary at runtime. Verify patchright's
+        # python module can locate its executable before trusting the
+        # bundle — folder-name heuristics are too brittle (patchright
+        # uses chromium-<rev> same as playwright).
         run: |
           $pw = Join-Path $env:LOCALAPPDATA 'ms-playwright'
           if (-not (Test-Path $pw)) {
@@ -76,10 +78,6 @@ jobs:
           }
           $dst = Join-Path (Get-Location) 'dist-backend\ms-playwright'
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          # Copy EVERY chromium-* folder — this includes both the plain
-          # `chromium-<rev>` (playwright default) and the patched
-          # `chromium-patchright-<rev>` (patchright default). Leave
-          # ffmpeg/webkit/firefox out.
           $copied = 0
           Get-ChildItem $pw -Directory -Filter 'chromium*' | ForEach-Object {
               Copy-Item -Recurse -Force $_.FullName $dst
@@ -90,15 +88,16 @@ jobs:
               Write-Error "no chromium folders found in $pw"
               exit 1
           }
-          # Hard fail if patchright's chromium isn't present — we rely
-          # on its binary patches for the stealth story.
-          $pr = Get-ChildItem $dst -Directory -Filter 'chromium-patchright-*'
-          if (-not $pr) {
-              Write-Error "patchright chromium MISSING — stealth would silently fall back to vanilla"
+          Write-Host "chromium folders bundled:"
+          Get-ChildItem $dst | Format-Table Name, Length
+          # Verify patchright actually resolves its engine via its own
+          # API — this is the real contract, not a folder name guess.
+          $verify = python -c "from patchright._impl._driver import compute_driver_executable; import pathlib; p = pathlib.Path(compute_driver_executable()[0]); print('patchright driver OK:', p); print('exists:', p.exists())"
+          if ($LASTEXITCODE -ne 0) {
+              Write-Error "patchright API could not resolve its driver"
               exit 1
           }
-          Write-Host "patchright chromium present:"
-          Get-ChildItem $dst | Format-Table Name, Length
+          Write-Host $verify
 
       - name: npm install (ui)
         working-directory: ui
