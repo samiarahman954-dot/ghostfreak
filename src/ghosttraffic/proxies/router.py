@@ -136,6 +136,19 @@ class ProxyRouter:
                 verified_ip=canary.ip, verified_asn=canary.asn,
                 verified_isp=canary.isp, verified_country=canary.country,
             )
+            # v0.12.66 — Debug-tab timeline marker (not a log line, so
+            # stdout stays quiet; chef sees it in-app).
+            try:
+                from ghosttraffic.obs.debug import activity as _act
+                _act("proxy.mint",
+                     provider=provider.name,
+                     country=canary.country or country,
+                     city=canary.city or "?",
+                     ip=canary.ip,
+                     asn=canary.asn or "",
+                     isp=(canary.isp or "")[:50])
+            except Exception:
+                pass
             self._finish(profile_id, endpoint, lease)
             return lease
 

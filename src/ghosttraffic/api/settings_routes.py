@@ -267,6 +267,15 @@ def post_settings(upd: SettingsUpdate) -> dict:
             lines.append(f"{k}={v}")
     lines.append("")
     _atomic_write(_env_path(), "\n".join(lines))
+    # v0.12.66 — lifecycle marker so chef sees "settings saved" in
+    # Debug tab (useful when a save silently fails to persist on disk,
+    # e.g. previously the .env.tmp PermissionError bug).
+    try:
+        from ghosttraffic.obs.debug import activity as _act
+        changed = [k for k in upd.values if k != "***"]
+        _act("settings.save", changed=changed, path=str(_env_path()))
+    except Exception:
+        pass
     return {"ok": True, "path": str(_env_path()),
             "written_keys": [k for k in upd.values if k != "***"]}
 

@@ -264,6 +264,18 @@ class Worker:
                             campaign_id=job.campaign_id,
                             profile_label=profile.label,
                             step="browser_launch")
+        # v0.12.66 — lifecycle marker so Debug tab shows the timeline
+        # that led to any error, not just the error itself.
+        from ghosttraffic.obs.debug import activity as _act
+        _act("session.start",
+             session=str(session_uuid)[:8],
+             worker=self.id,
+             campaign=job.campaign_id,
+             profile=profile.label,
+             country=getattr(profile, "country", "?"),
+             device=getattr(profile, "device", "?"),
+             proxy_ip=(lease.verified_ip if lease else "direct"),
+             proxy_country=(lease.verified_country if lease else "direct"))
         try:
             # v0.12.48: Hard session wall-clock timeout. Without this,
             # a stuck page.goto on a slow proxy could burn hours while
@@ -337,6 +349,16 @@ class Worker:
                 )
                 prom.inc("gt_sessions_total",
                           {"outcome": "ok" if result.success else "fail"})
+                # v0.12.66 — lifecycle end marker. Pairs with session.start
+                # above so Debug tab shows start→end for every run.
+                _act("session.end",
+                     session=str(session_uuid)[:8],
+                     worker=self.id,
+                     outcome="success" if result.success else "fail",
+                     impressions=result.impressions,
+                     smartlink_clicks=result.smartlink_clicks,
+                     dwell_seconds=result.dwell_seconds,
+                     error=(result.error or ""))
 
                 # Update per-campaign counters and cooldown bookkeeping
                 st = MetricsStore(s).get_state(job.campaign_id)

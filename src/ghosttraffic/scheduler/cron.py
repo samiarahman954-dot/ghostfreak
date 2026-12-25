@@ -63,6 +63,11 @@ class CronRunner:
                 job._last_run = now
                 try:
                     log.info("cron: firing %s", job.name)
+                    try:
+                        from ghosttraffic.obs.debug import activity as _act
+                        _act("cron.fire", job=job.name)
+                    except Exception:
+                        pass
                     await job.fn()
                 except Exception as e:
                     log.exception("cron job %s failed: %r", job.name, e)

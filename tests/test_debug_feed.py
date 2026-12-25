@@ -66,20 +66,33 @@ def test_clear_empties_the_buffer():
 
 
 def test_log_handler_captures_warning_and_error():
-    _dbg.install_log_handler()
-    log = logging.getLogger("gt_test_logger")
-    log.warning("a warn happened")
-    log.error("a err happened")
-    log.info("this should NOT be captured")
-    items = _dbg.snapshot()
-    msgs = [i["message"] for i in items]
-    assert "a warn happened" in msgs
-    assert "a err happened" in msgs
-    assert "this should NOT be captured" not in msgs
-    # Levels normalised to error / warning
-    lvls = {i["message"]: i["level"] for i in items}
-    assert lvls["a warn happened"] == "warning"
-    assert lvls["a err happened"] == "error"
+    # v0.12.66 — INFO is captured by default (GT_DEBUG_VERBOSE=1) so
+    # chef sees the full timeline, not just errors. Force verbose off
+    # here to retain the "dropped" assertion for INFO.
+    import os
+    old = os.environ.get("GT_DEBUG_VERBOSE")
+    os.environ["GT_DEBUG_VERBOSE"] = "0"
+    try:
+        _dbg.install_log_handler()
+        _dbg.clear()
+        log = logging.getLogger("gt_test_logger")
+        log.warning("a warn happened")
+        log.error("a err happened")
+        log.info("this should NOT be captured")
+        items = _dbg.snapshot()
+        msgs = [i["message"] for i in items]
+        assert "a warn happened" in msgs
+        assert "a err happened" in msgs
+        assert "this should NOT be captured" not in msgs
+        # Levels normalised to error / warning
+        lvls = {i["message"]: i["level"] for i in items}
+        assert lvls["a warn happened"] == "warning"
+        assert lvls["a err happened"] == "error"
+    finally:
+        if old is None:
+            os.environ.pop("GT_DEBUG_VERBOSE", None)
+        else:
+            os.environ["GT_DEBUG_VERBOSE"] = old
 
 
 def test_install_log_handler_is_idempotent():

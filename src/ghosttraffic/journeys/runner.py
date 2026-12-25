@@ -62,6 +62,16 @@ class JourneyRunner:
 
         for step in plan.steps:
             self._publish_live_step(step.label or step.kind.value)
+            # v0.12.66 — per-step marker so chef sees the journey path
+            # (entry:google → target_dwell → smartlink_click → end)
+            # in Debug tab, with timings between markers.
+            try:
+                from ghosttraffic.obs.debug import activity as _act
+                _act("step.enter",
+                     step=step.label or step.kind.value,
+                     session=str(self.session_id)[:8])
+            except Exception:
+                pass
             try:
                 if step.kind == StepKind.entry:
                     ok = await self._do_entry(actor, step.payload)

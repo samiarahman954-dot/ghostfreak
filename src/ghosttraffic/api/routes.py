@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.65"}
+    return {"ok": True, "version": "0.12.66"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -319,6 +319,12 @@ async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
         _log.exception("scheduler pool crashed", exc_info=exc)
 
     _pool_task.add_done_callback(_on_pool_done)
+    # v0.12.66 — lifecycle marker
+    try:
+        from ghosttraffic.obs.debug import activity as _act
+        _act("scheduler.start", concurrency=concurrency, headless=headless)
+    except Exception:
+        pass
     return {"status": "started", "concurrency": concurrency}
 
 
@@ -336,6 +342,11 @@ async def scheduler_stop() -> dict:
     except (asyncio.CancelledError, Exception):
         pass
     _pool_task = None
+    try:
+        from ghosttraffic.obs.debug import activity as _act
+        _act("scheduler.stop")
+    except Exception:
+        pass
     return {"status": "stopped"}
 
 
@@ -575,7 +586,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.65",
+        "version": "0.12.66",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -708,7 +719,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.65",
+        "version": "0.12.66",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
