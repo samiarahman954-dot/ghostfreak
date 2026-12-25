@@ -25,7 +25,7 @@ HOT_PATH_MODULES = [
 
 def test_hot_path_uses_patchright():
     for p in HOT_PATH_MODULES:
-        text = pathlib.Path(p).read_text()
+        text = pathlib.Path(p).read_text(encoding="utf-8")
         # Must import from patchright, not playwright.
         plw_imports = [
             ln for ln in text.splitlines()
@@ -43,16 +43,16 @@ def test_hot_path_uses_patchright():
 
 
 def test_server_installs_patchright_chromium():
-    text = pathlib.Path("src/ghosttraffic/api/server.py").read_text()
+    text = pathlib.Path("src/ghosttraffic/api/server.py").read_text(encoding="utf-8")
     assert "patchright install chromium" in text
     assert "from patchright._impl._driver import" in text
 
 
 def test_pyproject_declares_patchright():
-    text = pathlib.Path("pyproject.toml").read_text()
+    text = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
     assert "patchright" in text
 
 
 def test_backend_spec_collects_patchright():
-    text = pathlib.Path("build/backend.spec").read_text()
+    text = pathlib.Path("build/backend.spec").read_text(encoding="utf-8")
     assert '"patchright"' in text

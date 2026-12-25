@@ -16,7 +16,7 @@ def test_curl_cffi_wrapper_exists():
 
 def test_canary_uses_curl_cffi_first():
     """3-tier strategy: curl_cffi → curl-impersonate binary → httpx."""
-    src = pathlib.Path("src/ghosttraffic/proxies/canary.py").read_text()
+    src = pathlib.Path("src/ghosttraffic/proxies/canary.py").read_text(encoding="utf-8")
     # Tier 1 must come first
     cffi_pos = src.find("curl_cffi_available()")
     impersonate_pos = src.find("curl_impersonate_available()")
@@ -27,7 +27,7 @@ def test_canary_uses_curl_cffi_first():
 
 
 def test_dns_resolver_check_prefers_curl_cffi():
-    src = pathlib.Path("src/ghosttraffic/proxies/canary.py").read_text()
+    src = pathlib.Path("src/ghosttraffic/proxies/canary.py").read_text(encoding="utf-8")
     # _dns_resolver_check must include the cffi path
     dns_fn = src[src.find("def _dns_resolver_check"):
                   src.find("def _dns_resolver_check")+1200]
@@ -35,7 +35,7 @@ def test_dns_resolver_check_prefers_curl_cffi():
 
 
 def test_stealth_status_reports_curl_cffi():
-    src = pathlib.Path("src/ghosttraffic/api/routes.py").read_text()
+    src = pathlib.Path("src/ghosttraffic/api/routes.py").read_text(encoding="utf-8")
     layers = src[src.find("def stealth_status"):
                  src.find("def stealth_status")+2500]
     assert '"curl_cffi"' in layers
@@ -43,10 +43,10 @@ def test_stealth_status_reports_curl_cffi():
 
 
 def test_pyproject_has_curl_cffi():
-    text = pathlib.Path("pyproject.toml").read_text()
+    text = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
     assert "curl_cffi" in text
 
 
 def test_backend_spec_collects_curl_cffi():
-    text = pathlib.Path("build/backend.spec").read_text()
+    text = pathlib.Path("build/backend.spec").read_text(encoding="utf-8")
     assert '"curl_cffi"' in text
