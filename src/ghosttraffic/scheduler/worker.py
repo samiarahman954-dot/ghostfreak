@@ -258,12 +258,32 @@ class Worker:
 
         plan = build_plan(camp, profile)
         trace = TraceRecorder(session_uuid, job.campaign_id, str(pid))
+        from ghosttraffic.scheduler.live_trace import live_trace
+        live_trace.set_step(self.worker_id, session_id=session_uuid,
+                            campaign_id=job.campaign_id,
+                            profile_label=profile.label,
+                            step="browser_launch")
         try:
             async with self.controller.session(profile, lease) as sess:
                 actor = Actor(sess)
-                runner = JourneyRunner(campaign=camp, trace=trace)
+                runner = JourneyRunner(
+                    campaign=camp, trace=trace,
+                    worker_id=self.worker_id,
+                    session_id=session_uuid,
+                    profile_label=profile.label,
+                )
                 result = await runner.run(actor, plan)
                 success = result.success
+                # Track proxy bandwidth used this session so chef can
+                # see monthly SmartProxy GB consumption. Estimate based
+                # on page count × typical page weight (5 MB avg for a
+                # modern blog with ads).
+                try:
+                    from ghosttraffic.metrics.proxy_usage import record_session
+                    est_bytes = max(1, result.impressions) * 5 * 1024 * 1024
+                    record_session(est_bytes)
+                except Exception as e:
+                    log.debug("proxy_usage record skipped: %r", e)
 
             with db_session() as s:
                 session_row = ProfileSession(
@@ -340,6 +360,13 @@ class Worker:
                 pass
             if lease:
                 self.router.release(lease, success=success)
+            # Clear live trace entry now that session is done so the
+            # /sessions/live endpoint only shows ACTIVE work.
+            try:
+                from ghosttraffic.scheduler.live_trace import live_trace
+                live_trace.clear(self.worker_id)
+            except Exception:
+                pass
         return success
 
     async def _register_failure(self, campaign_id: str, camp: Campaign,

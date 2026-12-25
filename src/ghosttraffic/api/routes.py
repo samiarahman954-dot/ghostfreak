@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.46"}
+    return {"ok": True, "version": "0.12.47"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -569,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.46",
+        "version": "0.12.47",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -692,7 +692,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.46",
+        "version": "0.12.47",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
@@ -701,3 +701,24 @@ def stealth_status() -> dict:
         "coverage_pct": coverage,
         "verdict": verdict,
     }
+
+
+@router.get("/proxy/usage")
+@_safe
+def proxy_usage() -> dict:
+    """Current month's proxy GB consumption + projection.
+    Chef uses this to tell whether the $9 / 10 GB SmartProxy plan
+    will hold the full month."""
+    from ghosttraffic.metrics.proxy_usage import snapshot
+    return snapshot()
+
+
+@router.get("/sessions/live")
+@_safe
+def sessions_live() -> dict:
+    """Which worker is currently on which step. Updates in real time
+    as runners progress through plan steps. Empty list = no sessions
+    running."""
+    from ghosttraffic.scheduler.live_trace import live_trace
+    items = live_trace.snapshot()
+    return {"items": items, "count": len(items)}

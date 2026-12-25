@@ -23,10 +23,35 @@ log = logging.getLogger(__name__)
 class JourneyRunner:
     def __init__(self, campaign: Campaign | None = None,
                  trace: TraceRecorder | None = None,
-                 rng: random.Random | None = None) -> None:
+                 rng: random.Random | None = None,
+                 *,
+                 worker_id: str | None = None,
+                 session_id: str | None = None,
+                 profile_label: str | None = None) -> None:
         self._rng = rng or random.Random()
         self.campaign = campaign
         self.trace = trace
+        self.worker_id = worker_id
+        self.session_id = session_id
+        self.profile_label = profile_label
+
+    def _publish_live_step(self, step_label: str) -> None:
+        """Update the live trace registry so /sessions/live shows the
+        worker's current step. Silent on failure — this is diagnostic
+        telemetry, not critical path."""
+        if not (self.worker_id and self.session_id and self.campaign):
+            return
+        try:
+            from ghosttraffic.scheduler.live_trace import live_trace
+            live_trace.set_step(
+                self.worker_id,
+                session_id=self.session_id,
+                campaign_id=self.campaign.id,
+                profile_label=self.profile_label or "",
+                step=step_label,
+            )
+        except Exception:
+            pass
 
     async def run(self, actor: Actor, plan: JourneyPlan) -> JourneyResult:
         result = JourneyResult(campaign_id=plan.campaign_id,
@@ -36,6 +61,7 @@ class JourneyRunner:
         camp = self.campaign
 
         for step in plan.steps:
+            self._publish_live_step(step.label or step.kind.value)
             try:
                 if step.kind == StepKind.entry:
                     ok = await self._do_entry(actor, step.payload)

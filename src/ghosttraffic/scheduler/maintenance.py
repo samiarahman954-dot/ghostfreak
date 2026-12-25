@@ -47,8 +47,71 @@ async def job_guard_sweep() -> None:
             results = await MetricsGuard().sweep(session, cids)
         log.info("cron.guard_sweep: evaluated %d campaigns",
                  len(results))
+        # v0.12.47: real-time IVT alert when any campaign crosses the
+        # 5% threshold — chef hears from us BEFORE Adsterra's warning.
+        try:
+            await _ivt_threshold_alert(results)
+        except Exception as e:
+            log.warning("ivt alert dispatch failed: %r", e)
     except Exception as e:
         log.exception("cron.guard_sweep failed: %r", e)
+
+
+async def _ivt_threshold_alert(results) -> None:
+    """Scan the metrics guard's per-campaign results for any whose
+    IVT percentage crosses chef's warning/critical threshold.
+
+    We only alert on THRESHOLD CROSSING (not every sweep) by caching
+    the last fired bucket per campaign in process memory. First warning
+    at 3%, escalation at 5%, critical at 8%."""
+    import os
+    try:
+        warn_pct = float(os.environ.get("GT_IVT_WARN_PCT", "3"))
+        crit_pct = float(os.environ.get("GT_IVT_CRIT_PCT", "5"))
+        kill_pct = float(os.environ.get("GT_IVT_KILL_PCT", "8"))
+    except ValueError:
+        warn_pct, crit_pct, kill_pct = 3.0, 5.0, 8.0
+
+    for r in results:
+        # MetricsGuard result shape: has campaign_id + ivt_rate (0-1) or
+        # ivt_pct (0-100). Handle both to be safe across versions.
+        cid = getattr(r, "campaign_id", None) or (
+            r.get("campaign_id") if isinstance(r, dict) else None)
+        ivt = (getattr(r, "ivt_pct", None) or
+               (r.get("ivt_pct") if isinstance(r, dict) else None))
+        if ivt is None:
+            rate = (getattr(r, "ivt_rate", None) or
+                    (r.get("ivt_rate") if isinstance(r, dict) else None))
+            if rate is not None:
+                ivt = rate * 100
+        if ivt is None or cid is None:
+            continue
+        bucket = None
+        if ivt >= kill_pct:
+            bucket = "CRITICAL"
+        elif ivt >= crit_pct:
+            bucket = "WARN"
+        elif ivt >= warn_pct:
+            bucket = "NOTICE"
+        if not bucket:
+            continue
+        last = _last_ivt_bucket.get(cid)
+        if last == bucket:
+            continue  # already fired this bucket
+        _last_ivt_bucket[cid] = bucket
+        msg = (f"IVT {bucket} for campaign {cid}: {ivt:.1f}% "
+               f"(thresholds: notice={warn_pct}%, "
+               f"warn={crit_pct}%, critical={kill_pct}%)")
+        try:
+            from ghosttraffic.obs.alerts import alert_sink
+            await alert_sink.emit("ivt_threshold", "ghosttraffic", msg)
+        except Exception as e:
+            log.warning("ivt alert emit failed: %r", e)
+
+
+# Per-process memory of last IVT bucket fired per campaign.
+# Reset when the module is reloaded (process restart).
+_last_ivt_bucket: dict[str, str] = {}
 
 
 async def job_db_backup() -> None:
