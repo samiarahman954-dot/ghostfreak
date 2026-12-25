@@ -260,7 +260,7 @@ class Worker:
         plan = build_plan(camp, profile)
         trace = TraceRecorder(session_uuid, job.campaign_id, str(pid))
         from ghosttraffic.scheduler.live_trace import live_trace
-        live_trace.set_step(self.worker_id, session_id=session_uuid,
+        live_trace.set_step(self.id, session_id=session_uuid,
                             campaign_id=job.campaign_id,
                             profile_label=profile.label,
                             step="browser_launch")
@@ -276,7 +276,7 @@ class Worker:
                 actor = Actor(sess)
                 runner = JourneyRunner(
                     campaign=camp, trace=trace,
-                    worker_id=self.worker_id,
+                    worker_id=self.id,
                     session_id=session_uuid,
                     profile_label=profile.label,
                 )
@@ -387,7 +387,7 @@ class Worker:
             # /sessions/live endpoint only shows ACTIVE work.
             try:
                 from ghosttraffic.scheduler.live_trace import live_trace
-                live_trace.clear(self.worker_id)
+                live_trace.clear(self.id)
             except Exception:
                 pass
         return success
