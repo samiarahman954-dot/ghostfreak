@@ -69,13 +69,14 @@ class Worker:
         self.controller = BrowserController(headless=self.headless)
         # Chromium RAM slowly bloats across long runs. After this many
         # sessions, the browser controller is rebuilt — frees any leaked
-        # process memory and keeps RAM stable for month-long runs. Tunable
-        # via GT_WORKER_SESSIONS_PER_CYCLE; 0 disables the recycle.
+        # process memory and keeps RAM stable for month-long runs. Tuned
+        # down from 100 to 25 (v0.12.40) for chef's 8 GB RAM headroom.
+        # Tunable via GT_WORKER_SESSIONS_PER_CYCLE; 0 disables the recycle.
         try:
             self.sessions_per_cycle = int(os.environ.get(
-                "GT_WORKER_SESSIONS_PER_CYCLE", "100"))
+                "GT_WORKER_SESSIONS_PER_CYCLE", "25"))
         except ValueError:
-            self.sessions_per_cycle = 100
+            self.sessions_per_cycle = 25
         self._session_counter = 0
         # Direct mode = use the local WiFi connection, no proxy. For testing
         # and understanding the system before buying residential bandwidth.

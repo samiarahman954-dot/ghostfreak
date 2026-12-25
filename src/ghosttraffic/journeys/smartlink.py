@@ -1,21 +1,32 @@
 from __future__ import annotations
 
+import logging
 import random
 from urllib.parse import urlparse
 
 from ghosttraffic.behavior.actor import Actor
 from ghosttraffic.behavior.timing import micro_pause_ms
 
+log = logging.getLogger(__name__)
+
 
 async def click_smartlink(actor: Actor, *, selector: str | None,
                            url: str | None,
                            rng: random.Random | None = None) -> bool:
+    """Click a smartlink. Returns True on success, False on failure.
+    Failure reasons are logged + exposed via actor.last_smartlink_error
+    so the runner trace can record them (previously silent returns
+    hid the failure from the Flow Check tab)."""
     rng = rng or random.Random()
+    actor.last_smartlink_error = None  # cleared on each call
 
     if selector:
         try:
             el = await actor.page.query_selector(selector)
             if not el:
+                actor.last_smartlink_error = f"selector_no_match:{selector}"
+                log.info("smartlink: selector did not match any element (%s)",
+                         selector)
                 return False
             await el.scroll_into_view_if_needed(timeout=5_000)
             await actor.page.wait_for_timeout(rng.uniform(700, 1800))
@@ -27,8 +38,12 @@ async def click_smartlink(actor: Actor, *, selector: str | None,
             ok = await click_through_popad(actor, el,
                                              href_fallback=url, rng=rng)
             if not ok:
+                actor.last_smartlink_error = "popad_click_failed"
+                log.info("smartlink: popad click chain failed")
                 return False
-        except Exception:
+        except Exception as e:
+            actor.last_smartlink_error = f"exception:{type(e).__name__}:{e!r}"
+            log.warning("smartlink selector flow crashed: %r", e)
             return False
     elif url:
         try:
@@ -52,10 +67,17 @@ async def click_smartlink(actor: Actor, *, selector: str | None,
                     matched = True
                     break
             if not matched:
+                actor.last_smartlink_error = f"url_not_found_on_page:{url}"
+                log.info("smartlink: url %s not found as any <a href> on page",
+                         url)
                 return False
-        except Exception:
+        except Exception as e:
+            actor.last_smartlink_error = f"exception:{type(e).__name__}:{e!r}"
+            log.warning("smartlink url flow crashed: %r", e)
             return False
     else:
+        actor.last_smartlink_error = "no_selector_or_url_configured"
+        log.info("smartlink: neither selector nor url provided — skipping")
         return False
 
     await actor.page.wait_for_timeout(rng.uniform(2500, 5000))

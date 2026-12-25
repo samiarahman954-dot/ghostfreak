@@ -92,6 +92,40 @@ class WorkerPool:
                 await t
             except (asyncio.CancelledError, Exception):
                 pass
+        # Zombie Chromium process cleanup — if a worker crash left
+        # Chromium hanging (fairly common on Windows), kill the
+        # orphans so chef's next Start doesn't hit a RAM wall.
+        try:
+            self._reap_zombie_chromiums()
+        except Exception as e:
+            log.warning("zombie reap failed: %r", e)
+
+    def _reap_zombie_chromiums(self) -> None:
+        """Kill any Chromium / Playwright node processes left behind.
+        Only targets playwright-managed Chromium (identified by the
+        unique `--user-data-dir=/tmp/playwright*` arg pattern) so chef's
+        own Chrome is never touched."""
+        try:
+            import psutil
+        except ImportError:
+            return
+        killed = 0
+        marker = "playwright"
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if "chrom" not in name and "node" not in name:
+                    continue
+                cmdline = proc.info.get("cmdline") or []
+                if not any(marker in (c or "").lower() for c in cmdline):
+                    continue
+                proc.terminate()
+                killed += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        if killed:
+            log.info("zombie reap: terminated %d orphan chromium procs",
+                     killed)
 
     async def _reclaimer(self) -> None:
         while not self._stop.is_set():

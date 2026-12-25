@@ -209,6 +209,21 @@ class ProfileVault:
             update(Profile).where(Profile.id == pid).values(**values)
         )
 
+        # Auto-retire profiles whose health score falls below 0.25 —
+        # repeated failures (usually proxy issues or blocked by target
+        # site) mean the profile isn't worth cycling back. A new one
+        # is cheaper to generate than another wasted session.
+        if not success:
+            row = self.s.execute(
+                select(Profile.health_score).where(Profile.id == pid)
+            ).first()
+            if row is not None and row[0] is not None and row[0] < 0.25:
+                self.s.execute(
+                    update(Profile)
+                    .where(Profile.id == pid)
+                    .values(state=ProfileState.retired)
+                )
+
     def promote_graduates(self) -> int:
         cutoff = datetime.now(timezone.utc) - timedelta(
             days=settings.generator.nursery_days

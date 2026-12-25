@@ -61,7 +61,7 @@ def test_worker_recycle_env_malformed_falls_back(monkeypatch):
     monkeypatch.setenv("GT_WORKER_SESSIONS_PER_CYCLE", "garbage")
     from ghosttraffic.scheduler.worker import Worker
     w = Worker(worker_id="test")
-    assert w.sessions_per_cycle == 100
+    assert w.sessions_per_cycle == 25
 
 
 def test_worker_recycle_zero_disables(monkeypatch):

@@ -151,9 +151,15 @@ class JourneyRunner:
 
                 elif step.kind == StepKind.smartlink:
                     if not reached_target:
+                        if self.trace:
+                            self.trace.step(step.label, "err",
+                                             {"reason": "target_not_reached"})
                         continue
                     if camp and camp.view_only_mode:
                         # view-only: never click smartlinks
+                        if self.trace:
+                            self.trace.step(step.label, "skip",
+                                             {"reason": "view_only_mode"})
                         continue
                     ok = await click_smartlink(
                         actor,
@@ -187,8 +193,17 @@ class JourneyRunner:
                                     actor, origin_url, rng=self._rng)
                         except Exception as e:
                             log.debug("post_click skipped: %r", e)
-                    elif self.trace:
-                        self.trace.step(step.label, "fail")
+                    else:
+                        # Record the failure so chef's Flow Check tab
+                        # shows WHY the smartlink click didn't happen
+                        # instead of silently skipping (previous bug:
+                        # "click correct but click trace hoyni").
+                        reason = getattr(actor,
+                                          "last_smartlink_error", None) \
+                                 or "unknown"
+                        if self.trace:
+                            self.trace.step(step.label, "err",
+                                             {"reason": reason})
 
                 elif step.kind == StepKind.offer_dwell:
                     if result.smartlink_clicks == 0:
