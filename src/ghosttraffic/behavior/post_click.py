@@ -96,9 +96,17 @@ async def simulate_landing_behavior(actor: "Actor", *,
     except Exception:
         pass
 
-    # Short settle before first action.
-    await actor.page.wait_for_timeout(rng.uniform(1500, 3500))
-    elapsed += 2.5
+    # v0.12.67 — Widened initial settle. Sitepulse testing showed a
+    # consistent 6-8s gap between the first two post-click impressions
+    # across 5/6 sessions. Even though that interval comes mostly from
+    # Adsterra's popunder script (not us), our fixed 1.5-3.5s pre-
+    # action window added a predictable baseline on top of it. Widen
+    # to 800-9500ms so the aggregate timing varies by ~9s instead of
+    # 2s, which breaks the cross-session clustering an analyst would
+    # notice at scale.
+    first_settle_ms = rng.uniform(800, 9500)
+    await actor.page.wait_for_timeout(first_settle_ms)
+    elapsed += first_settle_ms / 1000.0
 
     # Scroll loop.
     while elapsed < duration:
@@ -205,10 +213,14 @@ async def return_to_origin(actor: "Actor", origin_url: str, *,
         log.debug("return_to_origin: goto failed: %r", e)
         return result
 
-    # Short settle then browse the target page a bit more.
-    await actor.page.wait_for_timeout(rng.uniform(1500, 3500))
+    # v0.12.67 — Same jitter widening as simulate_landing_behavior.
+    # The 6-8s cluster seen in sitepulse spanned our old 1.5-3.5s +
+    # Adsterra popunder delay. Widen our contribution to break the
+    # cross-session pattern.
+    settle_ms = rng.uniform(800, 9500)
+    await actor.page.wait_for_timeout(settle_ms)
     duration = rng.uniform(min_dwell_s, max_dwell_s)
-    elapsed = 2.5
+    elapsed = settle_ms / 1000.0
 
     while elapsed < duration:
         vp = actor.page.viewport_size or {"height": 780}
