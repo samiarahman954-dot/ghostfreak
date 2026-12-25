@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import random as _r
@@ -264,6 +265,13 @@ class Worker:
                             profile_label=profile.label,
                             step="browser_launch")
         try:
+            # v0.12.48: Hard session wall-clock timeout. Without this,
+            # a stuck page.goto on a slow proxy could burn hours while
+            # chef watches "running..." forever. Default 15 min covers
+            # the slowest healthy session (deep_read persona ~10 min)
+            # with headroom, kills the pathological case.
+            session_timeout_s = int(
+                os.environ.get("GT_SESSION_TIMEOUT_S", "900"))
             async with self.controller.session(profile, lease) as sess:
                 actor = Actor(sess)
                 runner = JourneyRunner(
@@ -272,7 +280,22 @@ class Worker:
                     session_id=session_uuid,
                     profile_label=profile.label,
                 )
-                result = await runner.run(actor, plan)
+                try:
+                    result = await asyncio.wait_for(
+                        runner.run(actor, plan),
+                        timeout=session_timeout_s,
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "session %s exceeded %ds timeout — killing",
+                        session_uuid[:8], session_timeout_s)
+                    from ghosttraffic.journeys.types import JourneyResult
+                    result = JourneyResult(
+                        campaign_id=plan.campaign_id,
+                        profile_id=plan.profile_id,
+                        success=False, completed_steps=[],
+                        error=f"session_timeout_{session_timeout_s}s",
+                    )
                 success = result.success
                 # Track proxy bandwidth used this session so chef can
                 # see monthly SmartProxy GB consumption. Estimate based

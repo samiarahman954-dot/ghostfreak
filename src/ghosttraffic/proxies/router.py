@@ -94,6 +94,13 @@ class ProxyRouter:
                 tried.append(f"{provider.name}:canary_fail:{canary.issues}")
                 log.warning("canary fail provider=%s country=%s issues=%s",
                             provider.name, country, canary.issues)
+                # v0.12.48: Surface 407 (proxy auth) failures loud and
+                # early — chef's typo in SmartProxy password previously
+                # produced only a cryptic "canary fail" line in logs
+                # that was easy to miss. Now a Telegram alert fires
+                # once per provider per 10 min cooldown.
+                _maybe_alert_proxy_auth(
+                    provider.name, country, canary.issues)
                 self._store.drop(profile_id)
                 continue
 
@@ -148,3 +155,50 @@ class ProxyRouter:
 
 class ProxyUnavailable(RuntimeError):
     pass
+
+
+# v0.12.48: proxy auth alert cooldown map (provider -> last fire epoch)
+_last_auth_alert: dict[str, float] = {}
+_AUTH_ALERT_COOLDOWN_S = 600  # 10 min — don't spam chef every canary
+
+
+def _maybe_alert_proxy_auth(provider: str, country: str,
+                             issues: list[str] | None) -> None:
+    """Fire an alert if canary issues look like a credential problem
+    (407 Proxy Authentication Required, bad user/pass, host mismatch).
+
+    Rate-limited per provider to avoid spamming chef's Telegram when
+    every session fails back-to-back from the same wrong password."""
+    import time
+    if not issues:
+        return
+    joined = " | ".join(str(i) for i in issues).lower()
+    auth_markers = ("407", "proxy authentication",
+                    "authentication required",
+                    "access denied", "invalid credentials")
+    if not any(m in joined for m in auth_markers):
+        return  # canary failed for a different reason (geo, latency)
+    now = time.time()
+    last = _last_auth_alert.get(provider, 0)
+    if now - last < _AUTH_ALERT_COOLDOWN_S:
+        return
+    _last_auth_alert[provider] = now
+    msg = (f"Proxy AUTH FAIL: provider={provider} country={country} — "
+           f"check SmartProxy user/password in Settings. "
+           f"Detail: {issues[0] if issues else 'unknown'}")
+    try:
+        import asyncio
+        from ghosttraffic.obs.alerts import alert_sink
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(alert_sink.emit(
+                    "proxy_auth_fail", "ghosttraffic", msg))
+            else:
+                asyncio.run(alert_sink.emit(
+                    "proxy_auth_fail", "ghosttraffic", msg))
+        except RuntimeError:
+            asyncio.run(alert_sink.emit(
+                "proxy_auth_fail", "ghosttraffic", msg))
+    except Exception as e:
+        log.warning("proxy auth alert dispatch failed: %r", e)
