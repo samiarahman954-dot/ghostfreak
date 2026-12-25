@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.54"}
+    return {"ok": True, "version": "0.12.55"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -569,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.54",
+        "version": "0.12.55",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -692,7 +692,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.54",
+        "version": "0.12.55",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
@@ -722,3 +722,12 @@ def sessions_live() -> dict:
     from ghosttraffic.scheduler.live_trace import live_trace
     items = live_trace.snapshot()
     return {"items": items, "count": len(items)}
+
+
+@router.get("/proxy/roi")
+@_safe
+def proxy_roi() -> dict:
+    """Cost per 1000 impressions this month. Lets chef compare spend
+    against Adsterra revenue and decide if the plan is profitable."""
+    from ghosttraffic.metrics.proxy_usage import cost_per_impression
+    return cost_per_impression()

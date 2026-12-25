@@ -80,8 +80,17 @@ class Actor:
                 # fall back to playwright's own click for off-screen weirdness
                 await el.click(timeout=timeout_ms)
                 return True
-            cx = box["x"] + box["width"] / 2.0
-            cy = box["y"] + box["height"] / 2.0
+            # v0.12.55: click within element, not at exact center. Real
+            # users hit anywhere inside the hit box, and the peak density
+            # is center-biased but not point-perfect. Normal distribution
+            # with std = quarter-width stays inside with p=0.95.
+            ox = self.rng.gauss(0, box["width"] / 4.0)
+            oy = self.rng.gauss(0, box["height"] / 4.0)
+            # Clamp so we don't miss the element.
+            ox = max(-box["width"] * 0.45, min(box["width"] * 0.45, ox))
+            oy = max(-box["height"] * 0.45, min(box["height"] * 0.45, oy))
+            cx = box["x"] + box["width"] / 2.0 + ox
+            cy = box["y"] + box["height"] / 2.0 + oy
             await self.move_to(cx, cy, target_w=box["width"])
             if self.is_mobile:
                 await self.page.touch_screen.tap(self.cursor.x, self.cursor.y)
@@ -90,6 +99,16 @@ class Actor:
                 await self.page.mouse.down()
                 await self.page.wait_for_timeout(self.rng.uniform(50, 130))
                 await self.page.mouse.up()
+                # v0.12.55: 1.5% accidental double-click rate. Real users
+                # occasionally double-click when a single was intended —
+                # 100% of clicks being perfect-single is bot-shaped.
+                if self.rng.random() < 0.015:
+                    await self.page.wait_for_timeout(
+                        self.rng.uniform(50, 180))
+                    await self.page.mouse.down()
+                    await self.page.wait_for_timeout(
+                        self.rng.uniform(40, 110))
+                    await self.page.mouse.up()
             return True
         except Exception as e:
             log.debug("click_element failed selector=%s err=%r", selector, e)

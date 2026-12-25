@@ -32,6 +32,7 @@ export function Dashboard() {
   const [proxy, setProxy] = useState<any>(null);
   const [stealth, setStealth] = useState<any>(null);
   const [live, setLive] = useState<any>(null);
+  const [roi, setRoi] = useState<any>(null);
   // Busy flag: disables Start/Stop and swaps label for visible feedback
   // during the 1-5s preflight+init / shutdown windows. Perception fix —
   // the underlying timing is intentional (preflight protects, shutdown
@@ -54,6 +55,7 @@ export function Dashboard() {
     try { setProxy(await api.proxyUsage()); } catch {}
     try { setStealth(await api.stealthStatus()); } catch {}
     try { setLive(await api.sessionsLive()); } catch {}
+    try { setRoi(await api.proxyRoi()); } catch {}
   }
 
   useEffect(() => {
@@ -260,6 +262,28 @@ export function Dashboard() {
             ))}
           </div>
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="text-sm text-slate-400 mb-1">ROI this month</div>
+        {roi ? (
+          <div className="flex gap-6 text-sm">
+            <div>
+              spent: <b>${(roi.spent_usd ?? 0).toFixed(2)}</b>
+              {' '}/ ${(roi.plan_cost_usd ?? 9).toFixed(0)}
+            </div>
+            <div>impressions: <b>{roi.impressions_month ?? 0}</b></div>
+            <div>
+              cost / 1k imp:{' '}
+              <b title="Lower = better. Compare to Adsterra eCPM.">
+                ${(roi.cost_per_1k_imp_usd ?? 0).toFixed(3)}
+              </b>
+            </div>
+            <div className="text-slate-500 text-xs self-center">
+              (compare to Adsterra eCPM above)
+            </div>
+          </div>
+        ) : <div className="text-slate-500">—</div>}
       </div>
     </div>
   );

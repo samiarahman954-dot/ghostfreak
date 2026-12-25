@@ -114,6 +114,8 @@ export const api = {
   proxyUsage: () => j<any>('/proxy/usage'),
   stealthStatus: () => j<any>('/stealth/status'),
   sessionsLive: () => j<any>('/sessions/live'),
+  // v0.12.55: ROI — cost per 1000 impressions this month
+  proxyRoi: () => j<any>('/proxy/roi'),
 };
 
 // Fire-and-forget: push a UI-side JS error to the backend debug buffer.

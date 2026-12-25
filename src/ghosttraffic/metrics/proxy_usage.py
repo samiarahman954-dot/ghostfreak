@@ -165,3 +165,62 @@ def snapshot() -> dict:
         "will_exceed_budget": projected_month_gb > budget_gb,
         "alerts_fired_this_month": d.get("alerts_fired", []),
     }
+
+
+def cost_per_impression() -> dict:
+    """ROI metric — $/1000 impressions this month so chef can tell
+    at a glance whether the SmartProxy spend is profitable.
+
+    Cost assumptions:
+      - SmartProxy starter plan: $9 / 10 GB (configurable via
+        GT_PROXY_COST_USD env var).
+      - Impressions counted from ProfileSession rows this month.
+
+    Returns both unit cost and projected month-end cost so chef can
+    see if the projected proxy bill will outrun revenue.
+    """
+    import os
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    # Monthly plan cost (default $9 for SmartProxy's 10 GB starter)
+    try:
+        plan_cost = float(os.environ.get("GT_PROXY_COST_USD", "9"))
+    except ValueError:
+        plan_cost = 9.0
+
+    with _lock:
+        d = _load()
+    budget_gb = _budget_gb()
+    used_gb = d.get("bytes", 0) / (1024 ** 3)
+    pct = used_gb / budget_gb if budget_gb > 0 else 0
+
+    # Spent so far this month = linear share of the plan cost.
+    spent_usd = pct * plan_cost
+
+    # Count impressions this month from DB
+    impressions = 0
+    try:
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import ProfileSession
+        from sqlalchemy import func
+        from calendar import monthrange
+        now = datetime.now(timezone.utc)
+        month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+        with db_session() as s:
+            impressions = s.query(func.coalesce(
+                func.sum(ProfileSession.impressions), 0)
+            ).filter(ProfileSession.started_at >= month_start).scalar() or 0
+    except Exception as e:
+        log.warning("cost_per_impression: imp query failed: %r", e)
+
+    cost_per_1k = (spent_usd / impressions * 1000) if impressions > 0 else 0
+    projected_cost = plan_cost  # fully spent if we hit budget
+
+    return {
+        "plan_cost_usd":        round(plan_cost, 2),
+        "spent_usd":            round(spent_usd, 2),
+        "impressions_month":    int(impressions),
+        "cost_per_1k_imp_usd":  round(cost_per_1k, 3),
+        "projected_cost_usd":   round(projected_cost, 2),
+    }

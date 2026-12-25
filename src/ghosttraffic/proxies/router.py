@@ -176,7 +176,14 @@ def _maybe_alert_proxy_auth(provider: str, country: str,
     auth_markers = ("407", "proxy authentication",
                     "authentication required",
                     "access denied", "invalid credentials")
-    if not any(m in joined for m in auth_markers):
+    # v0.12.55: ALSO treat 429 / "rate limit" / "too many requests" as a
+    # reportable signal so chef knows SmartProxy is throttling (usually
+    # means the account hit its parallel-session quota for the plan).
+    rate_markers = ("429", "too many requests", "rate limit",
+                    "rate_limit", "quota exceeded")
+    is_auth = any(m in joined for m in auth_markers)
+    is_rate = any(m in joined for m in rate_markers)
+    if not (is_auth or is_rate):
         return  # canary failed for a different reason (geo, latency)
     now = time.time()
     last = _last_auth_alert.get(provider, 0)
@@ -188,9 +195,15 @@ def _maybe_alert_proxy_auth(provider: str, country: str,
     stale_cutoff = now - 24 * 3600
     for stale_key in [k for k, t in _last_auth_alert.items() if t < stale_cutoff]:
         _last_auth_alert.pop(stale_key, None)
-    msg = (f"Proxy AUTH FAIL: provider={provider} country={country} — "
-           f"check SmartProxy user/password in Settings. "
-           f"Detail: {issues[0] if issues else 'unknown'}")
+    if is_rate:
+        msg = (f"Proxy RATE-LIMITED: provider={provider} country={country} — "
+               f"SmartProxy throttle hit. Lower concurrency in Dashboard "
+               f"or wait a few minutes. Detail: "
+               f"{issues[0] if issues else 'unknown'}")
+    else:
+        msg = (f"Proxy AUTH FAIL: provider={provider} country={country} — "
+               f"check SmartProxy user/password in Settings. "
+               f"Detail: {issues[0] if issues else 'unknown'}")
     try:
         import asyncio
         from ghosttraffic.obs.alerts import alert_sink
@@ -198,12 +211,15 @@ def _maybe_alert_proxy_auth(provider: str, country: str,
             loop = asyncio.get_event_loop()
             if loop.is_running():
                 loop.create_task(alert_sink.emit(
-                    "proxy_auth_fail", "ghosttraffic", msg))
+                    ("proxy_rate_limit" if is_rate else "proxy_auth_fail"),
+                    "ghosttraffic", msg))
             else:
                 asyncio.run(alert_sink.emit(
-                    "proxy_auth_fail", "ghosttraffic", msg))
+                    ("proxy_rate_limit" if is_rate else "proxy_auth_fail"),
+                    "ghosttraffic", msg))
         except RuntimeError:
             asyncio.run(alert_sink.emit(
-                "proxy_auth_fail", "ghosttraffic", msg))
+                ("proxy_rate_limit" if is_rate else "proxy_auth_fail"),
+                "ghosttraffic", msg))
     except Exception as e:
         log.warning("proxy auth alert dispatch failed: %r", e)

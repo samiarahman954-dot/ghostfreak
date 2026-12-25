@@ -169,7 +169,15 @@ def launch_options(profile: Profile, ram_lite: bool | None = None) -> dict[str, 
 def context_options(profile: Profile, lease: ProxyLease | None,
                     storage_state: dict | None = None) -> dict[str, Any]:
     is_mobile = profile.device_type.value == "mobile"
-    headers = {"Accept-Language": profile.accept_language}
+    # v0.12.55: Pin header realism. Modern Chrome sends these in this
+    # order: Accept-Language first, then Accept-Encoding with gzip,
+    # deflate, br, zstd. Chromium's default usually matches, but
+    # setting them explicitly removes variance across playwright
+    # versions and makes the fingerprint identical to real Chrome 131.
+    headers = {
+        "Accept-Language":  profile.accept_language,
+        "Accept-Encoding":  "gzip, deflate, br, zstd",
+    }
     headers.update(client_hints_headers(profile))
 
     opts: dict[str, Any] = {
