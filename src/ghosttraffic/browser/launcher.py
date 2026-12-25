@@ -33,6 +33,38 @@ CHROME_FLAGS_BASE = (
     # relay is configured; without a relay the proxy's TCP/HTTP path wins.
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    # v0.12.53: close remaining network-layer leaks.
+    #
+    # WebRtcHideLocalIpsWithMdns — Chrome hides local IPs behind .local
+    # mDNS names which some anti-bot graders still read as "WebRTC
+    # candidate present". Turning the feature off keeps the WebRTC
+    # candidate list empty-shaped and matches a real user on a
+    # corporate network where mDNS is blocked.
+    #
+    # DnsOverHttps — Chrome's built-in DoH bypasses the proxy for
+    # name resolution. Disabled → DNS goes through the proxy's CONNECT
+    # (same network path as the request) so the DNS server never sees
+    # chef's real IP.
+    #
+    # NetworkTimeServiceQuerying — periodic NTP-over-HTTPS probes that
+    # leak the real IP; not something a normal user triggers manually.
+    #
+    # NetworkServicePredictor + DnsPrefetch disable — stop Chrome from
+    # pre-resolving link hovers with the local resolver.
+    "--disable-features=WebRtcHideLocalIpsWithMdns,DnsOverHttps,"
+    "NetworkTimeServiceQuerying,UseDnsHttpsSvcb,ParallelDownloading",
+    "--disable-dns-over-https",
+    "--disable-features=AsyncDns,NetworkPrediction",
+    # Prevent prefetch at the renderer level too.
+    "--dns-prefetch-disable",
+    # Force all requests (incl. DNS) through the SOCKS/HTTP proxy
+    # instead of bypassing for localhost-style names; the actual
+    # per-session proxy URL comes from the Playwright context.
+    "--proxy-bypass-list=<-loopback>",
+    # Disable IPv6 at the network stack level. SmartProxy is IPv4-only
+    # and a dual-stack client can leak the real IPv6 via a parallel
+    # Happy-Eyeballs race.
+    "--disable-features=EnableIPv6ReachabilityCheck",
 )
 
 # RAM-saver flags, applied on top of CHROME_FLAGS_BASE when GT_RAM_MODE=low

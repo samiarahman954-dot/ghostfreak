@@ -793,6 +793,59 @@ _STEALTH_TEMPLATE = r"""
       };
     }
   } catch(e){}
+
+  // ---- getBoundingClientRect / getClientRects noise (v0.12.53) --------
+  // Advanced fingerprinters compute a layout "box" hash from the pixel
+  // positions of a hidden element. Identical hardware + viewport can
+  // produce identical box hashes across many bots. A tiny sub-pixel
+  // fuzz (<0.5 px) is invisible to the page's layout logic but breaks
+  // the hash. The noise is seeded per-profile so the SAME profile
+  // produces the SAME layout across its own sessions (consistency
+  // within identity) while DIFFERENT profiles diverge (uniqueness
+  // across identity).
+  try {
+    const rectSeed = (() => {
+      let h = 0;
+      const s = (PROFILE.fp_seed || PROFILE.id || "default");
+      for (let i = 0; i < s.length; i++) {
+        h = ((h << 5) - h) + s.charCodeAt(i);
+        h |= 0;
+      }
+      return h;
+    })();
+    function _noise(key) {
+      // Sub-pixel noise in [-0.45, +0.45] px, deterministic per profile+key.
+      const h = Math.abs(((rectSeed * 2654435761) ^ key) >>> 0);
+      return ((h % 900) - 450) / 1000;
+    }
+    const origGBCR = Element.prototype.getBoundingClientRect;
+    const origGCR  = Element.prototype.getClientRects;
+    function _fuzzRect(r, key) {
+      const dx = _noise(key);
+      const dy = _noise(key + 1);
+      const dw = _noise(key + 2);
+      const dh = _noise(key + 3);
+      return new DOMRect(r.x + dx, r.y + dy,
+                          r.width + dw, r.height + dh);
+    }
+    Element.prototype.getBoundingClientRect = function () {
+      const r = origGBCR.call(this);
+      return _fuzzRect(r, 7);
+    };
+    Element.prototype.getClientRects = function () {
+      const list = origGCR.call(this);
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        out.push(_fuzzRect(list[i], 11 + i));
+      }
+      // Return a DOMRectList-like array; most sites iterate so Array works.
+      out.item = (i) => out[i] || null;
+      Object.defineProperty(out, 'length', {
+        value: out.length, writable: false,
+      });
+      return out;
+    };
+  } catch(e){}
 })();
 """
 
