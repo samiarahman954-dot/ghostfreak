@@ -10,9 +10,6 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions:
-  contents: write   # needed so softprops/action-gh-release can publish
-
 jobs:
   build:
     runs-on: windows-2022
@@ -41,13 +38,14 @@ jobs:
           python -m pip install -e ".[redis,crypto,migrations,dev]"
           python -m pip install pyinstaller==6.*
 
-      - name: Playwright chromium (fallback)
+      - name: Playwright chromium (fallback engine)
         run: python -m playwright install chromium
 
       - name: Patchright chromium (primary stealth engine)
-        # Patchright ships a patched Chromium that fixes CDP leaks, the
-        # sourceURL eval tell, __playwright__ globals, and matches real
-        # Chrome's JA3/JA4 TLS fingerprint. Required for v0.12.43+.
+        # v0.12.49: patchright has its own chromium fork with binary
+        # patches (CDP leaks, sourceURL, __playwright__ globals).
+        # Install it so the installer bundles the PATCHED chromium,
+        # not the vanilla playwright one. Runtime prefers patchright.
         run: python -m patchright install chromium
 
       - name: Run unit tests
@@ -62,11 +60,14 @@ jobs:
           if (Test-Path dist-backend) { Remove-Item -Recurse -Force dist-backend }
           Copy-Item -Recurse build\dist\ghosttraffic-backend dist-backend
 
-      - name: Stage Patchright Chromium into installer
+      - name: Stage Chromium into installer
         shell: pwsh
-        # Bundle patchright's patched chromium (binary stealth fixes:
-        # JA3/JA4, CDP leaks, sourceURL tell). Fallback to playwright's
-        # chromium if patchright cache missing (should not happen).
+        # Bundle chromium inside the installer so first launch doesn't
+        # require an internet trip through the user's firewall/AV.
+        # v0.12.49: Bundle PATCHRIGHT's chromium folder (name prefix
+        # `chromium-patchright-*`) as the primary engine, and keep
+        # the vanilla playwright chromium as a fallback. Runtime
+        # engine resolution picks patchright first.
         run: |
           $pw = Join-Path $env:LOCALAPPDATA 'ms-playwright'
           if (-not (Test-Path $pw)) {
@@ -75,15 +76,28 @@ jobs:
           }
           $dst = Join-Path (Get-Location) 'dist-backend\ms-playwright'
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          # Prefer chromium-patchright-* directory over chromium-*.
-          $patched = Get-ChildItem $pw -Directory -Filter 'chromium-patchright-*'
-          $plain   = Get-ChildItem $pw -Directory -Filter 'chromium-*' |
-                     Where-Object { $_.Name -notlike 'chromium-patchright-*' }
-          foreach ($folder in @($patched) + @($plain)) {
-              if ($folder) {
-                  Copy-Item -Recurse -Force $folder.FullName $dst
-              }
+          # Copy EVERY chromium-* folder — this includes both the plain
+          # `chromium-<rev>` (playwright default) and the patched
+          # `chromium-patchright-<rev>` (patchright default). Leave
+          # ffmpeg/webkit/firefox out.
+          $copied = 0
+          Get-ChildItem $pw -Directory -Filter 'chromium*' | ForEach-Object {
+              Copy-Item -Recurse -Force $_.FullName $dst
+              $copied++
+              Write-Host "  staged $($_.Name)"
           }
+          if ($copied -eq 0) {
+              Write-Error "no chromium folders found in $pw"
+              exit 1
+          }
+          # Hard fail if patchright's chromium isn't present — we rely
+          # on its binary patches for the stealth story.
+          $pr = Get-ChildItem $dst -Directory -Filter 'chromium-patchright-*'
+          if (-not $pr) {
+              Write-Error "patchright chromium MISSING — stealth would silently fall back to vanilla"
+              exit 1
+          }
+          Write-Host "patchright chromium present:"
           Get-ChildItem $dst | Format-Table Name, Length
 
       - name: npm install (ui)
@@ -99,31 +113,15 @@ jobs:
         run: npx electron-builder --win --x64 --publish never
 
       - name: Upload installer artifact
-        # Artifacts have a hard storage quota on free accounts, so we only
-        # keep 1 day. The durable copy lives in Releases (next step), which
-        # has unlimited storage for public repos.
         uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
           name: GhostTraffic-Setup-Windows
           path: ui/dist-installer/*.exe
-          if-no-files-found: warn
-          retention-days: 1
+          if-no-files-found: error
 
-      - name: Read version
-        id: ver
-        shell: bash
-        run: |
-          v=$(grep -oP 'version = "\K[^"]+' pyproject.toml | head -1)
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-
-      - name: Publish as GitHub Release (durable, no quota)
+      - name: Attach to GitHub Release (tag builds)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: GhostTraffic v${{ steps.ver.outputs.version }}
           files: ui/dist-installer/*.exe
           generate_release_notes: true
-          # Allow re-running the same version without a 422; overwrites files.
-          fail_on_unmatched_files: false
-          make_latest: 'true'
