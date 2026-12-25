@@ -167,6 +167,19 @@ def verify(endpoint: ProxyEndpoint, *, expected_country: str,
         res.is_datacenter = True
         res.issues.append(f"datacenter ASN/ISP: {res.asn or res.isp}")
 
+    # v0.12.58 — CIDR-based datacenter detection. Catches IPs that
+    # whois reverse-lookup misses (ASN field shows a corporate name
+    # that doesn't include a datacenter token). Covers the top
+    # hosting providers by CIDR prefix, orthogonal to the WHOIS
+    # text heuristic above.
+    try:
+        from ghosttraffic.proxies.asn_filter import is_datacenter_ip
+        if res.ip and is_datacenter_ip(res.ip):
+            res.is_datacenter = True
+            res.issues.append(f"datacenter CIDR: {res.ip}")
+    except Exception:  # pragma: no cover — defensive
+        pass
+
     if expected_city and res.city:
         if _norm_city(res.city) != _norm_city(expected_city):
             res.issues.append(

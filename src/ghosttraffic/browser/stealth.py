@@ -112,6 +112,69 @@ _STEALTH_TEMPLATE = r"""
     } catch(e){}
   } catch(e){}
 
+  // ---- Chrome-only Web APIs (v0.12.61) ----------------------------------
+  // The JS engine is Chromium 131 for every profile, so these APIs
+  // exist regardless of profile.browser. If the profile claims Safari
+  // or Firefox but these show up, UA ↔ feature-set mismatch = flag.
+  // Hide them on non-Chromium-family profiles.
+  try {
+    const br3 = PROFILE.browser;
+    const isNonChrome = (br3 === 'safari' || br3 === 'safari_ios'
+                         || br3 === 'firefox');
+    if (isNonChrome) {
+      // Hardware-access APIs (Chrome-only, none on Safari/Firefox)
+      const nonChromeProps = ['usb', 'bluetooth', 'hid', 'serial', 'xr'];
+      for (const prop of nonChromeProps) {
+        try { delete navigator[prop]; } catch(e){}
+        try {
+          Object.defineProperty(Navigator.prototype, prop, {
+            get: () => undefined, configurable: true,
+          });
+        } catch(e){}
+      }
+      // Scheduler API (Chrome 94+)
+      try {
+        Object.defineProperty(Navigator.prototype, 'scheduling', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      // BarcodeDetector (Chrome)
+      try {
+        Object.defineProperty(window, 'BarcodeDetector', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      // EyeDropper (Chrome 95+)
+      try {
+        Object.defineProperty(window, 'EyeDropper', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      // Idle Detection API (Chrome 94+)
+      try {
+        Object.defineProperty(window, 'IdleDetector', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      // Compute Pressure (Chrome 125+)
+      try {
+        Object.defineProperty(window, 'PressureObserver', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      // window.chrome object — Safari/Firefox don't have this
+      // (navigator.userAgent-side already matches; the global object
+      // presence check is a common bot test)
+      if (br3 === 'safari' || br3 === 'safari_ios') {
+        try {
+          Object.defineProperty(window, 'chrome', {
+            get: () => undefined, configurable: true,
+          });
+        } catch(e){}
+      }
+    }
+  } catch(e){}
+
   // ---- window.outer dimensions (headless 0 → viewport) -------------------
   // Headless Chromium reports outerWidth=0 and outerHeight=0. Real
   // browser windows have outerWidth >= innerWidth. Normalize to
@@ -396,6 +459,43 @@ _STEALTH_TEMPLATE = r"""
   }
 
   // ---- WebGL --------------------------------------------------------------
+  // v0.12.60 — the Chrome 131 extension list for a typical GPU driver,
+  // in the order Chrome itself returns them. getSupportedExtensions()
+  // is a stable fingerprint, so instead of hoping Playwright's
+  // built-in order matches real Chrome we return a pinned list.
+  const WEBGL_EXT_STANDARD = [
+    "ANGLE_instanced_arrays",
+    "EXT_blend_minmax",
+    "EXT_color_buffer_half_float",
+    "EXT_disjoint_timer_query",
+    "EXT_float_blend",
+    "EXT_frag_depth",
+    "EXT_shader_texture_lod",
+    "EXT_texture_compression_bptc",
+    "EXT_texture_compression_rgtc",
+    "EXT_texture_filter_anisotropic",
+    "EXT_sRGB",
+    "KHR_parallel_shader_compile",
+    "OES_element_index_uint",
+    "OES_fbo_render_mipmap",
+    "OES_standard_derivatives",
+    "OES_texture_float",
+    "OES_texture_float_linear",
+    "OES_texture_half_float",
+    "OES_texture_half_float_linear",
+    "OES_vertex_array_object",
+    "WEBGL_color_buffer_float",
+    "WEBGL_compressed_texture_s3tc",
+    "WEBGL_compressed_texture_s3tc_srgb",
+    "WEBGL_debug_renderer_info",
+    "WEBGL_debug_shaders",
+    "WEBGL_depth_texture",
+    "WEBGL_draw_buffers",
+    "WEBGL_lose_context",
+    "WEBGL_multi_draw",
+  ];
+  const WEBGL_SHADER_VERSION = "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)";
+  const WEBGL2_SHADER_VERSION = "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)";
   (function patchWebGL(proto){
     try {
       const orig = proto.getParameter;
@@ -404,6 +504,7 @@ _STEALTH_TEMPLATE = r"""
         if (p === 0x9246) return FP.webgl_unmasked_renderer;
         if (p === 0x1F00) return FP.webgl_vendor;
         if (p === 0x1F01) return FP.webgl_renderer;
+        if (p === 0x8B8C) return WEBGL_SHADER_VERSION;   // SHADING_LANGUAGE_VERSION
         return orig.call(this, p);
       };
       // Shader precision — some detectors read this; return sane defaults.
@@ -412,6 +513,19 @@ _STEALTH_TEMPLATE = r"""
         const r = origP.call(this, shaderType, precisionType);
         if (!r) return r;
         return { rangeMin: r.rangeMin, rangeMax: r.rangeMax, precision: r.precision };
+      };
+      // v0.12.60 — pinned extension list so order matches real Chrome 131.
+      const origExt = proto.getSupportedExtensions;
+      proto.getSupportedExtensions = function() {
+        try {
+          const actual = origExt.call(this) || [];
+          // intersect with the canonical list to avoid returning
+          // extensions the underlying GL driver doesn't actually have
+          const set = new Set(actual);
+          return WEBGL_EXT_STANDARD.filter(x => set.has(x) || actual.length === 0);
+        } catch(e){
+          return WEBGL_EXT_STANDARD.slice();
+        }
       };
     } catch(e){}
   })(WebGLRenderingContext.prototype);
@@ -424,7 +538,18 @@ _STEALTH_TEMPLATE = r"""
           if (p === 0x9246) return FP.webgl_unmasked_renderer;
           if (p === 0x1F00) return FP.webgl_vendor;
           if (p === 0x1F01) return FP.webgl_renderer;
+          if (p === 0x8B8C) return WEBGL2_SHADER_VERSION;
           return orig.call(this, p);
+        };
+        const origExt = proto.getSupportedExtensions;
+        proto.getSupportedExtensions = function() {
+          try {
+            const actual = origExt.call(this) || [];
+            const set = new Set(actual);
+            return WEBGL_EXT_STANDARD.filter(x => set.has(x) || actual.length === 0);
+          } catch(e){
+            return WEBGL_EXT_STANDARD.slice();
+          }
         };
       } catch(e){}
     })(WebGL2RenderingContext.prototype);
@@ -585,6 +710,79 @@ _STEALTH_TEMPLATE = r"""
     Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
       get: () => PROFILE.touch_points, configurable: true,
     });
+  } catch(e){}
+
+  // ---- DeviceMotion / DeviceOrientation (v0.12.61) ----------------------
+  // Real phones fire these events continuously. Real desktops never
+  // fire them. Our mobile profile running in Playwright never fires
+  // either (no accelerometer on the host). A site that polls for
+  // DeviceMotionEvent sees silence from our mobile profile =
+  // detectable gap. Solution: when profile.is_mobile, attach a
+  // low-rate synthetic event emitter that produces plausible motion
+  // readings. When desktop, remove the constructors entirely (real
+  // desktops don't expose them at window scope on some OSs).
+  try {
+    if (PROFILE.is_mobile) {
+      // Emit low-amplitude motion events at ~3 Hz, matching a phone
+      // held in-hand at rest. No listeners attached → zero cost;
+      // we only dispatch when someone subscribed.
+      const motionSeed = (() => {
+        let h = 0;
+        const s = (PROFILE.fp_seed || PROFILE.id || "m");
+        for (let i = 0; i < s.length; i++) { h = ((h<<5)-h) + s.charCodeAt(i); h |= 0; }
+        return Math.abs(h);
+      })();
+      let t = 0;
+      const emit = () => {
+        try {
+          const subs = (window.__gt_motion_subs__ || 0);
+          if (subs > 0 && typeof DeviceMotionEvent === 'function') {
+            // Tiny per-axis noise, stable per-profile seed.
+            const ax = Math.sin((t + motionSeed) * 0.07) * 0.08;
+            const ay = Math.cos((t + motionSeed) * 0.06) * 0.08 - 9.78;
+            const az = Math.sin((t + motionSeed) * 0.05) * 0.15 + 0.3;
+            const evt = new DeviceMotionEvent('devicemotion', {
+              acceleration: {x: ax, y: 0, z: az},
+              accelerationIncludingGravity: {x: ax, y: ay, z: az},
+              rotationRate: {alpha: 0, beta: 0, gamma: 0},
+              interval: 16,
+            });
+            window.dispatchEvent(evt);
+          }
+          t += 1;
+        } catch(e){}
+      };
+      setInterval(emit, 330);  // 3 Hz
+      // Track listener count so we don't emit into the void.
+      window.__gt_motion_subs__ = 0;
+      const origAdd = window.addEventListener;
+      window.addEventListener = function(type, h, opts) {
+        if (type === 'devicemotion' || type === 'deviceorientation') {
+          window.__gt_motion_subs__ = (window.__gt_motion_subs__ || 0) + 1;
+        }
+        return origAdd.call(this, type, h, opts);
+      };
+      const origRemove = window.removeEventListener;
+      window.removeEventListener = function(type, h, opts) {
+        if (type === 'devicemotion' || type === 'deviceorientation') {
+          window.__gt_motion_subs__ = Math.max(0, (window.__gt_motion_subs__ || 1) - 1);
+        }
+        return origRemove.call(this, type, h, opts);
+      };
+    } else {
+      // Desktop: remove constructors entirely (Playwright exposes them
+      // on all platforms, but a real Chrome on Windows/Linux does not).
+      try {
+        Object.defineProperty(window, 'DeviceMotionEvent', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+      try {
+        Object.defineProperty(window, 'DeviceOrientationEvent', {
+          get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+    }
   } catch(e){}
 
   // ---- document.fonts.check() --------------------------------------------
@@ -844,6 +1042,88 @@ _STEALTH_TEMPLATE = r"""
         value: out.length, writable: false,
       });
       return out;
+    };
+  } catch(e){}
+
+  // ---- Pointer / hover media queries (v0.12.60) -------------------------
+  // CSS @media (pointer: coarse) and (hover: none) are read by sites
+  // to adapt layouts for touch-only devices. Playwright reports what
+  // the host renderer feels like regardless of is_mobile / has_touch
+  // settings — a Playwright iPhone profile can wrongly answer
+  // "pointer: fine" + "hover: hover" (a phone with a mouse, nonsense).
+  // Override matchMedia to answer consistent with the claimed device.
+  try {
+    const origMM = window.matchMedia;
+    const mobile = !!PROFILE.is_mobile;
+    window.matchMedia = function(query) {
+      const q = (query || "").toLowerCase();
+      const mql = origMM.call(this, query);
+      let override = null;
+      if (mobile) {
+        if (q.includes("pointer: fine"))        override = false;
+        if (q.includes("pointer: coarse"))      override = true;
+        if (q.includes("any-pointer: fine"))    override = false;
+        if (q.includes("any-pointer: coarse"))  override = true;
+        if (q.includes("hover: hover"))         override = false;
+        if (q.includes("hover: none"))          override = true;
+        if (q.includes("any-hover: hover"))     override = false;
+        if (q.includes("any-hover: none"))      override = true;
+      } else {
+        if (q.includes("pointer: fine"))        override = true;
+        if (q.includes("pointer: coarse"))      override = false;
+        if (q.includes("any-pointer: fine"))    override = true;
+        if (q.includes("any-pointer: coarse"))  override = false;
+        if (q.includes("hover: hover"))         override = true;
+        if (q.includes("hover: none"))          override = false;
+        if (q.includes("any-hover: hover"))     override = true;
+        if (q.includes("any-hover: none"))      override = false;
+      }
+      if (override === null) return mql;
+      // Return a proxy that reports our override for .matches but
+      // keeps native addEventListener / removeEventListener behavior.
+      return new Proxy(mql, {
+        get(t, k) {
+          if (k === "matches") return override;
+          if (k === "media")   return query;
+          const v = t[k];
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    };
+    // Function.prototype.toString hiding keeps Playwright-authored
+    // function from leaking — already applied globally earlier, but
+    // reassign for belt+braces.
+    window.matchMedia.toString = origMM.toString.bind(origMM);
+  } catch(e){}
+
+  // ---- document.hasFocus() plausibility (v0.12.60) ----------------------
+  // Playwright's page always reports hasFocus()=true. Real users
+  // occasionally lose focus (another app / tab). We don't want to
+  // randomly return false mid-session (would confuse page scripts),
+  // but per-profile we can jitter: 92% visible+focused, 8% visible
+  // but not focused. Consistent across one session via persisted flag.
+  try {
+    const KEY = "__gt_focus_state__";
+    if (typeof window[KEY] === "undefined") {
+      // decide once per context based on profile seed
+      let s = (PROFILE.fp_seed || PROFILE.id || "d");
+      let h = 0;
+      for (let i = 0; i < s.length; i++) {
+        h = ((h << 5) - h) + s.charCodeAt(i);
+        h |= 0;
+      }
+      window[KEY] = (Math.abs(h) % 100) >= 92;   // true = unfocused
+    }
+    const origHasFocus = document.hasFocus.bind(document);
+    document.hasFocus = function() {
+      // If the page explicitly triggered a focus event, honor it.
+      // Otherwise, return our per-session value.
+      try {
+        if (document.activeElement && document.activeElement !== document.body) {
+          return true;
+        }
+      } catch(e){}
+      return !window[KEY];
     };
   } catch(e){}
 })();

@@ -7,6 +7,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from ghosttraffic.api.rate_limit import rate_limit
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
@@ -84,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.56"}
+    return {"ok": True, "version": "0.12.61"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -282,7 +284,9 @@ def scheduler_preflight() -> dict:
     }
 
 
-@router.post("/scheduler/start")
+@router.post("/scheduler/start",
+              dependencies=[Depends(rate_limit("scheduler.start",
+                                                 max_calls=10, window_s=60))])
 @_safe
 async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
     global _pool_task
@@ -318,7 +322,9 @@ async def scheduler_start(concurrency: int = 3, headless: bool = True) -> dict:
     return {"status": "started", "concurrency": concurrency}
 
 
-@router.post("/scheduler/stop")
+@router.post("/scheduler/stop",
+              dependencies=[Depends(rate_limit("scheduler.stop",
+                                                 max_calls=10, window_s=60))])
 @_safe
 async def scheduler_stop() -> dict:
     global _pool_task
@@ -569,7 +575,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.56",
+        "version": "0.12.61",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -692,7 +698,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.56",
+        "version": "0.12.61",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
@@ -731,3 +737,12 @@ def proxy_roi() -> dict:
     against Adsterra revenue and decide if the plan is profitable."""
     from ghosttraffic.metrics.proxy_usage import cost_per_impression
     return cost_per_impression()
+
+
+@router.get("/adsterra/sync-status")
+@_safe
+def adsterra_sync_status() -> dict:
+    """Adsterra API sync health — last-ok and last-fail timestamps so
+    chef can tell whether revenue numbers are fresh, stale or broken."""
+    from ghosttraffic.metrics.adsterra import sync_status
+    return sync_status.snapshot()

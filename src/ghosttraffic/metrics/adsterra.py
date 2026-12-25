@@ -47,9 +47,14 @@ class AdsterraClient:
                 params.append(("group_by[]", g))
             r = self._c.get("/stats.json", params=params)
             r.raise_for_status()
-            return r.json().get("items", [])
+            items = r.json().get("items", [])
+            # v0.12.57: record success so Dashboard can show
+            # "last sync 3m ago ✓" and alert chef on silent outages.
+            sync_status.mark_ok(len(items))
+            return items
         except Exception as e:
             log.warning("adsterra stats fetch failed: %r", e)
+            sync_status.mark_fail(repr(e))
             return []
 
     def today_snapshots(self) -> list[AdsterraSnapshot]:
@@ -79,3 +84,59 @@ class AdsterraClient:
 
     def close(self) -> None:
         self._c.close()
+
+
+class _SyncStatus:
+    """Tracks the health of the Adsterra API sync so the Dashboard can
+    show 'last sync X min ago ✓' or 'FAILED Y min ago' and chef can
+    tell if revenue data is stale vs truly zero.
+
+    v0.12.57 — module-level singleton, thread-safe via lock.
+    """
+    def __init__(self) -> None:
+        import threading
+        self._lock = threading.Lock()
+        self.last_ok_at: dt.datetime | None = None
+        self.last_ok_items: int = 0
+        self.last_fail_at: dt.datetime | None = None
+        self.last_fail_reason: str = ""
+        self.consecutive_fails: int = 0
+
+    def mark_ok(self, items: int) -> None:
+        with self._lock:
+            self.last_ok_at = dt.datetime.now(dt.timezone.utc)
+            self.last_ok_items = items
+            self.consecutive_fails = 0
+
+    def mark_fail(self, reason: str) -> None:
+        with self._lock:
+            self.last_fail_at = dt.datetime.now(dt.timezone.utc)
+            self.last_fail_reason = reason[:200]
+            self.consecutive_fails += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            now = dt.datetime.now(dt.timezone.utc)
+            ok_age_s = None
+            if self.last_ok_at:
+                ok_age_s = int((now - self.last_ok_at).total_seconds())
+            fail_age_s = None
+            if self.last_fail_at:
+                fail_age_s = int((now - self.last_fail_at).total_seconds())
+            healthy = (
+                self.last_ok_at is not None
+                and self.consecutive_fails == 0
+            )
+            return {
+                "healthy": healthy,
+                "last_ok_at":        self.last_ok_at.isoformat() if self.last_ok_at else None,
+                "last_ok_age_s":     ok_age_s,
+                "last_ok_items":     self.last_ok_items,
+                "last_fail_at":      self.last_fail_at.isoformat() if self.last_fail_at else None,
+                "last_fail_age_s":   fail_age_s,
+                "last_fail_reason":  self.last_fail_reason or None,
+                "consecutive_fails": self.consecutive_fails,
+            }
+
+
+sync_status = _SyncStatus()

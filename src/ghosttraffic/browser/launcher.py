@@ -75,6 +75,23 @@ CHROME_FLAGS_BASE = (
     # behind a corporate proxy show the same pattern — this matches,
     # it's not a bot signal.
     "--disable-quic",
+    # v0.12.59 — site-triggered reporting + Chrome phone-home closure.
+    # background-networking already catches Chrome's OWN uploads
+    # (crash, sync, component update, translate). The flags below
+    # close SITE-INITIATED emissions: a site sets Reporting-Endpoints
+    # / NEL headers → the browser would otherwise POST reports
+    # separately; a site uses <a ping=> → the browser fires extra
+    # pings; a site calls Topics / Fledge / Attribution → the
+    # browser emits ad-tech data. All disabled.
+    "--no-pings",
+    "--safebrowsing-disable-auto-update",
+    "--disable-component-update",
+    "--disable-features=NetworkErrorLogging,Reporting,"
+    "InterestGroupStorage,BrowsingTopics,"
+    "FledgeInterestGroupAPI,AttributionReporting,"
+    "MediaRouter,DialMediaRouteProvider,"
+    "SearchSuggest,SignedHTTPExchange,"
+    "InterestFeedContentSuggestions",
 )
 
 # RAM-saver flags, applied on top of CHROME_FLAGS_BASE when GT_RAM_MODE=low

@@ -33,6 +33,7 @@ export function Dashboard() {
   const [stealth, setStealth] = useState<any>(null);
   const [live, setLive] = useState<any>(null);
   const [roi, setRoi] = useState<any>(null);
+  const [adsSync, setAdsSync] = useState<any>(null);
   // Busy flag: disables Start/Stop and swaps label for visible feedback
   // during the 1-5s preflight+init / shutdown windows. Perception fix —
   // the underlying timing is intentional (preflight protects, shutdown
@@ -56,6 +57,7 @@ export function Dashboard() {
     try { setStealth(await api.stealthStatus()); } catch {}
     try { setLive(await api.sessionsLive()); } catch {}
     try { setRoi(await api.proxyRoi()); } catch {}
+    try { setAdsSync(await api.adsterraSync()); } catch {}
   }
 
   useEffect(() => {
@@ -262,6 +264,40 @@ export function Dashboard() {
             ))}
           </div>
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="text-sm text-slate-400 mb-1">Adsterra sync</div>
+        {adsSync ? (
+          adsSync.last_ok_at ? (
+            <div>
+              <div className="text-2xl font-bold">
+                {formatAge(adsSync.last_ok_age_s)}{' '}
+                <span className={
+                  adsSync.consecutive_fails > 0
+                    ? 'text-warning text-sm'
+                    : 'text-accent text-sm'
+                }>
+                  {adsSync.consecutive_fails > 0 ? '⚠ FAILING' : '✓'}
+                </span>
+              </div>
+              <div className="text-xs text-slate-500 mt-1">
+                last success: {adsSync.last_ok_items} rows · fails since: {adsSync.consecutive_fails}
+                {adsSync.last_fail_reason && adsSync.consecutive_fails > 0 && (
+                  <div className="text-danger mt-0.5 truncate">
+                    {adsSync.last_fail_reason}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="text-slate-500">
+              no sync yet · {adsSync.last_fail_reason
+                ? <span className="text-danger">last error: {adsSync.last_fail_reason}</span>
+                : 'add Adsterra API key in Settings'}
+            </div>
+          )
+        ) : <div className="text-slate-500">—</div>}
       </div>
 
       <div className="panel">

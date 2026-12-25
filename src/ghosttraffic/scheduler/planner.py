@@ -61,7 +61,12 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
         if n <= 0:
             continue
         offset_hours = _resolve_offset_hours(GEO_TZ.get(geo, "UTC"), date)
-        hourly = hourly_weights_utc(n, offset_hours)
+        # v0.12.58 — weekday vs weekend shape so the daily plan varies
+        # per day of the week, breaking any fixed-shape signature a
+        # detector might learn.
+        from ghosttraffic.scheduler.curve import shape_for_date
+        hourly = hourly_weights_utc(n, offset_hours,
+                                      shape=shape_for_date(date))
         for utc_hour, count in hourly.items():
             if count <= 0:
                 continue

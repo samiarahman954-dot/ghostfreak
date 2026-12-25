@@ -92,6 +92,11 @@ class Actor:
             cx = box["x"] + box["width"] / 2.0 + ox
             cy = box["y"] + box["height"] / 2.0 + oy
             await self.move_to(cx, cy, target_w=box["width"])
+            # v0.12.58 — eye-to-hand resting pause before click. Humans
+            # finish the mouse motion, then there's a 180-520ms gap
+            # while the eye refocuses on the target and motor confirms
+            # the click. Zero-gap "arrive → click" is bot-shaped.
+            await self.page.wait_for_timeout(self.rng.uniform(180, 520))
             if self.is_mobile:
                 await self.page.touch_screen.tap(self.cursor.x, self.cursor.y)
             else:

@@ -1,0 +1,82 @@
+# v0.12.58 — weekly check for patchright chromium / curl_cffi updates.
+#
+# Runs Sunday 06:00 UTC. If a new patchright chromium build is live,
+# or curl_cffi adds a newer chrome TLS profile, open an issue so chef
+# can bump + rebuild.
+#
+# Not automated bump+merge on purpose — chef controls when to rebuild.
+
+name: Chromium stealth drift check
+
+on:
+  schedule:
+    - cron: '0 6 * * 0'   # Sunday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Check current pinned versions
+        id: current
+        run: |
+          set -e
+          cur_pr=$(grep -oE 'patchright==?[0-9.]+' pyproject.toml | head -1 || echo "")
+          cur_cffi=$(grep -oE 'curl[_-]cffi==?[0-9.]+' pyproject.toml | head -1 || echo "")
+          echo "current_patchright=$cur_pr"  >> "$GITHUB_OUTPUT"
+          echo "current_curl_cffi=$cur_cffi" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch latest versions from PyPI
+        id: latest
+        run: |
+          set -e
+          pip install --quiet requests
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import requests
+          for pkg, tag in [("patchright", "latest_patchright"),
+                            ("curl-cffi",  "latest_curl_cffi")]:
+              try:
+                  r = requests.get(f"https://pypi.org/pypi/{pkg}/json", timeout=10)
+                  r.raise_for_status()
+                  v = r.json()["info"]["version"]
+                  print(f"{tag}={v}")
+              except Exception as e:
+                  print(f"{tag}=ERROR:{e}")
+          PY
+
+      - name: Open drift issue when newer is available
+        if: steps.current.outputs.current_patchright != '' && !contains(steps.current.outputs.current_patchright, steps.latest.outputs.latest_patchright)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const curPr  = `${{ steps.current.outputs.current_patchright }}`;
+            const curCf  = `${{ steps.current.outputs.current_curl_cffi }}`;
+            const newPr  = `${{ steps.latest.outputs.latest_patchright }}`;
+            const newCf  = `${{ steps.latest.outputs.latest_curl_cffi }}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo:  context.repo.repo,
+              title: `Stealth drift: patchright ${newPr} available`,
+              body: [
+                '## Weekly stealth drift check',
+                '',
+                `- current patchright: \`${curPr}\``,
+                `- current curl_cffi: \`${curCf}\``,
+                `- latest patchright: \`${newPr}\``,
+                `- latest curl_cffi:  \`${newCf}\``,
+                '',
+                'Chrome stable may have moved past patchright/curl_cffi\'s pinned TLS profile.',
+                'Consider bumping and rebuilding so chromium stealth and curl_cffi JA3 stay current.',
+              ].join('\n'),
+              labels: ['stealth-drift', 'auto'],
+            });

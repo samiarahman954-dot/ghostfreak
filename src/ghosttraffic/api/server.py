@@ -103,15 +103,19 @@ async def _lifespan(_: FastAPI):
                 job_age_nursery,
             )
             from ghosttraffic.scheduler.maintenance import (
-                job_profile_restock, job_weekly_report)
+                job_profile_restock, job_weekly_report, job_db_vacuum)
             cron.register("housekeep",       3600,  job_housekeep)
             cron.register("guard_sweep",     1800,  job_guard_sweep)
             cron.register("db_backup",       86400, job_db_backup)
             cron.register("age_nursery",     3600,  job_age_nursery)
             cron.register("profile_restock", 21600, job_profile_restock)
             cron.register("weekly_report",   604800, job_weekly_report)
+            # v0.12.57: weekly VACUUM keeps SQLite's .db file from
+            # accumulating dead pages. Runs at startup + every 7d so
+            # chef's disk doesn't creep up over months of sessions.
+            cron.register("db_vacuum",       604800, job_db_vacuum)
             await cron.start()
-            log.info("cron runner active with 6 maintenance jobs")
+            log.info("cron runner active with 7 maintenance jobs")
     except Exception as e:
         log.exception("cron bootstrap failed")
     try:
@@ -125,12 +129,24 @@ async def _lifespan(_: FastAPI):
 
 
 app = FastAPI(title="GhostTraffic API", version="0.10.5", lifespan=_lifespan)
+# v0.12.57: CORS tightened. Only the Electron renderer (file:// or
+# app:// in production, http://localhost:* in dev) and Vite dev server
+# are allowed to call the API. Any arbitrary browser tab chef happens
+# to visit can no longer hit /scheduler/start even if the token leaks.
+# allow_origin_regex covers every localhost port variant so the dev
+# server works whichever port Vite picks.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "file://",                 # Electron prod: renderer loads via file://
+        "app://.",                 # Electron app:// scheme
+        "http://localhost",        # dev
+        "http://127.0.0.1",
+    ],
+    allow_origin_regex=r"^(file://|app://|http://(localhost|127\.0\.0\.1)(:\d+)?)$",
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-GT-Token"],
 )
 app.include_router(router)
 # Postback receiver is deliberately mounted at the root (no auth token) so

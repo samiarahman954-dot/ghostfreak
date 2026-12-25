@@ -241,3 +241,37 @@ async def job_weekly_report() -> None:
                      e, text)
     except Exception as e:
         log.exception("cron.weekly_report failed: %r", e)
+
+
+async def job_db_vacuum() -> None:
+    """Weekly VACUUM on the SQLite DB. Reclaims pages left behind by
+    row deletes and updates so the .db file doesn't grow unbounded
+    over months of traffic. No-op on non-sqlite URLs."""
+    try:
+        from ghosttraffic.config import settings
+        if not settings.database_url.startswith("sqlite"):
+            return
+        from ghosttraffic.db.session import get_engine
+        import sqlalchemy as _sa
+        engine = get_engine()
+        # VACUUM cannot run inside a transaction and cannot run with
+        # other writers active. We take a dedicated connection with
+        # AUTOCOMMIT isolation and rely on busy_timeout (5s PRAGMA)
+        # to resolve any transient lock.
+        with engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as conn:
+            before = conn.exec_driver_sql(
+                "PRAGMA page_count").fetchone()[0]
+            page_size = conn.exec_driver_sql(
+                "PRAGMA page_size").fetchone()[0]
+            size_before = before * page_size
+            conn.exec_driver_sql("VACUUM")
+            after = conn.exec_driver_sql(
+                "PRAGMA page_count").fetchone()[0]
+            size_after = after * page_size
+            saved = max(0, size_before - size_after)
+            log.info("cron.db_vacuum: reclaimed %d bytes "
+                     "(%d → %d pages)", saved, before, after)
+    except Exception as e:
+        log.exception("cron.db_vacuum failed: %r", e)

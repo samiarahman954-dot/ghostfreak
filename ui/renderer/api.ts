@@ -116,6 +116,8 @@ export const api = {
   sessionsLive: () => j<any>('/sessions/live'),
   // v0.12.55: ROI — cost per 1000 impressions this month
   proxyRoi: () => j<any>('/proxy/roi'),
+  // v0.12.57: Adsterra API sync health
+  adsterraSync: () => j<any>('/adsterra/sync-status'),
 };
 
 // Fire-and-forget: push a UI-side JS error to the backend debug buffer.
