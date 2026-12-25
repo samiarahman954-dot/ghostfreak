@@ -25,6 +25,13 @@ export function Dashboard() {
   const [concurrency, setConcurrency] = useState(3);
   const [headless, setHeadless] = useState(true);
   const [readiness, setReadiness] = useState<any>(null);
+  // v0.12.54: observability trio — proxy GB budget, stealth coverage,
+  // live worker trace. These existed as /endpoints already; this surfaces
+  // them in the Dashboard so chef doesn't have to open a browser to
+  // check them.
+  const [proxy, setProxy] = useState<any>(null);
+  const [stealth, setStealth] = useState<any>(null);
+  const [live, setLive] = useState<any>(null);
   // Busy flag: disables Start/Stop and swaps label for visible feedback
   // during the 1-5s preflight+init / shutdown windows. Perception fix —
   // the underlying timing is intentional (preflight protects, shutdown
@@ -42,6 +49,11 @@ export function Dashboard() {
       const r = await api.readiness();
       setReadiness(r);
     } catch {}
+    // Observability trio — each wrapped in its own try/catch so one
+    // failing endpoint doesn't take out the rest of the refresh.
+    try { setProxy(await api.proxyUsage()); } catch {}
+    try { setStealth(await api.stealthStatus()); } catch {}
+    try { setLive(await api.sessionsLive()); } catch {}
   }
 
   useEffect(() => {
@@ -190,6 +202,63 @@ export function Dashboard() {
           <div title={TIP.queue_inflight}>inflight: <b>{sched.queue?.inflight ?? 0}</b></div>
           <div title={TIP.queue_ok}>ok: <b className="text-accent">{sched.queue?.ok ?? 0}</b></div>
           <div title={TIP.queue_err}>err: <b className="text-danger">{sched.queue?.err ?? 0}</b></div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-4">
+        <div className="panel">
+          <div className="text-sm text-slate-400 mb-1">Proxy GB this month</div>
+          {proxy ? (
+            <>
+              <div className="text-2xl font-bold">
+                {(proxy.used_gb ?? 0).toFixed(2)} /{' '}
+                {(proxy.budget_gb ?? 10).toFixed(0)} GB
+              </div>
+              <div className={
+                (proxy.usage_pct ?? 0) >= 90 ? 'text-danger text-xs mt-1' :
+                (proxy.usage_pct ?? 0) >= 80 ? 'text-warning text-xs mt-1' :
+                'text-slate-500 text-xs mt-1'
+              }>
+                {(proxy.usage_pct ?? 0).toFixed(1)}% used ·{' '}
+                projected: {(proxy.projected_month_end_gb ?? 0).toFixed(1)} GB
+              </div>
+            </>
+          ) : <div className="text-slate-500">—</div>}
+        </div>
+
+        <div className="panel">
+          <div className="text-sm text-slate-400 mb-1">Stealth coverage</div>
+          {stealth ? (
+            <>
+              <div className="text-2xl font-bold">
+                {stealth.required_active ?? 0} / {stealth.required_total ?? 0}
+                {' '}<span className="text-base text-slate-500">
+                ({(stealth.coverage_pct ?? 0).toFixed(0)}%)
+                </span>
+              </div>
+              <div className={
+                (stealth.coverage_pct ?? 0) >= 100 ? 'text-accent text-xs mt-1' :
+                'text-warning text-xs mt-1'
+              }>
+                {stealth.verdict || '—'}
+              </div>
+            </>
+          ) : <div className="text-slate-500">—</div>}
+        </div>
+
+        <div className="panel">
+          <div className="text-sm text-slate-400 mb-1">Live sessions</div>
+          <div className="text-2xl font-bold">{live?.count ?? 0}</div>
+          <div className="text-xs text-slate-500 mt-1 space-y-0.5">
+            {(live?.items ?? []).slice(0, 3).map((it: any) => (
+              <div key={it.worker_id}>
+                {it.worker_id}: {it.current_step}
+                {' '}<span className="text-slate-600">
+                ({it.elapsed_s?.toFixed?.(0) ?? 0}s)
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </div>

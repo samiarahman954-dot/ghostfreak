@@ -110,6 +110,10 @@ export const api = {
     j<any>('/debug/client-error', { method: 'POST', body: JSON.stringify(body) }),
   presetStatus: () => j<any>('/presets/status'),
   presetApply: () => j<any>('/presets/apply', { method: 'POST' }),
+  // v0.12.54: observability trio surfaced on the Dashboard
+  proxyUsage: () => j<any>('/proxy/usage'),
+  stealthStatus: () => j<any>('/stealth/status'),
+  sessionsLive: () => j<any>('/sessions/live'),
 };
 
 // Fire-and-forget: push a UI-side JS error to the backend debug buffer.

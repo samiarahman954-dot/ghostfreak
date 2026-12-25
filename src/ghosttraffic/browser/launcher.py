@@ -65,6 +65,16 @@ CHROME_FLAGS_BASE = (
     # and a dual-stack client can leak the real IPv6 via a parallel
     # Happy-Eyeballs race.
     "--disable-features=EnableIPv6ReachabilityCheck",
+    # v0.12.54: QUIC/HTTP3 handling. Modern Chrome has QUIC enabled
+    # by default. But QUIC ignores HTTP CONNECT proxies and goes
+    # direct → leaks real IP for sites that negotiate HTTP/3 (many
+    # Cloudflare-fronted sites now do). So we DISABLE QUIC here so
+    # all traffic falls back to TCP/HTTP/2 through the proxy. This
+    # is a controlled fingerprint trade: the alt-svc header will say
+    # "server supports h3" but client won't try it. Real users
+    # behind a corporate proxy show the same pattern — this matches,
+    # it's not a bot signal.
+    "--disable-quic",
 )
 
 # RAM-saver flags, applied on top of CHROME_FLAGS_BASE when GT_RAM_MODE=low
