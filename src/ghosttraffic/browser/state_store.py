@@ -33,6 +33,27 @@ class StateStore:
         return bytes(b ^ k[i % len(k)] for i, b in enumerate(data))
 
     def save(self, profile_id: str, storage_state: dict) -> str:
+        # v0.12.56: prune expired cookies before writing so storage files
+        # don't accumulate garbage over months of sessions. Playwright
+        # stores cookie `expires` as a POSIX timestamp (float) OR -1
+        # for session cookies. Expired = numeric & < now.
+        import time as _t
+        now = _t.time()
+        if isinstance(storage_state, dict):
+            cookies = storage_state.get("cookies") or []
+            fresh = []
+            for c in cookies:
+                exp = c.get("expires", -1)
+                try:
+                    exp = float(exp) if exp not in (None, "") else -1
+                except (TypeError, ValueError):
+                    exp = -1
+                # keep session cookies (-1) and not-yet-expired cookies
+                if exp == -1 or exp > now:
+                    fresh.append(c)
+            if len(fresh) != len(cookies):
+                storage_state = dict(storage_state)
+                storage_state["cookies"] = fresh
         raw = json.dumps(storage_state, separators=(",", ":")).encode()
         packed = gzip.compress(raw)
         enc = self._xor(packed)

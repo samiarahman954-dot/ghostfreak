@@ -10,6 +10,7 @@ import { Flow } from './components/Flow';
 import { ToastHost } from './toast';
 import { FirstLaunchWizard } from './components/Wizard';
 import { api, reportClientError } from './api';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 type Tab = 'dash' | 'flow' | 'camp' | 'prof' | 'traces' | 'logs' | 'set' | 'debug';
 
@@ -90,7 +91,7 @@ export function App() {
               {LABEL[t]}
             </div>
           ))}
-          <div className="text-xs text-slate-500 mt-6">v0.12.55</div>
+          <div className="text-xs text-slate-500 mt-6">v0.12.56</div>
         </aside>
         <main className="flex-1 p-6 overflow-y-auto">
           {/* All tabs stay mounted — toggle visibility with CSS.
@@ -99,14 +100,25 @@ export function App() {
               edits, filter state, typed inputs) — chef's exact complaint.
               Keeping components mounted preserves useState across tab
               switches at the cost of a one-time initial render per tab. */}
-          <div style={{ display: tab === 'dash'   ? 'block' : 'none' }}><Dashboard /></div>
-          <div style={{ display: tab === 'flow'   ? 'block' : 'none' }}><Flow /></div>
-          <div style={{ display: tab === 'camp'   ? 'block' : 'none' }}><Campaigns /></div>
-          <div style={{ display: tab === 'prof'   ? 'block' : 'none' }}><Profiles /></div>
-          <div style={{ display: tab === 'traces' ? 'block' : 'none' }}><Traces /></div>
-          <div style={{ display: tab === 'logs'   ? 'block' : 'none' }}><Logs /></div>
-          <div style={{ display: tab === 'set'    ? 'block' : 'none' }}><Settings /></div>
-          <div style={{ display: tab === 'debug'  ? 'block' : 'none' }}><Debug /></div>
+          {/* v0.12.56: each tab wrapped in ErrorBoundary so one
+              component crashing doesn't blank out the whole window.
+              Chef sees an inline recovery card instead. */}
+          <div style={{ display: tab === 'dash'   ? 'block' : 'none' }}>
+            <ErrorBoundary where="Dashboard"><Dashboard /></ErrorBoundary></div>
+          <div style={{ display: tab === 'flow'   ? 'block' : 'none' }}>
+            <ErrorBoundary where="Flow Check"><Flow /></ErrorBoundary></div>
+          <div style={{ display: tab === 'camp'   ? 'block' : 'none' }}>
+            <ErrorBoundary where="Campaigns"><Campaigns /></ErrorBoundary></div>
+          <div style={{ display: tab === 'prof'   ? 'block' : 'none' }}>
+            <ErrorBoundary where="Profiles"><Profiles /></ErrorBoundary></div>
+          <div style={{ display: tab === 'traces' ? 'block' : 'none' }}>
+            <ErrorBoundary where="Traces"><Traces /></ErrorBoundary></div>
+          <div style={{ display: tab === 'logs'   ? 'block' : 'none' }}>
+            <ErrorBoundary where="Logs"><Logs /></ErrorBoundary></div>
+          <div style={{ display: tab === 'set'    ? 'block' : 'none' }}>
+            <ErrorBoundary where="Settings"><Settings /></ErrorBoundary></div>
+          <div style={{ display: tab === 'debug'  ? 'block' : 'none' }}>
+            <ErrorBoundary where="Debug"><Debug /></ErrorBoundary></div>
         </main>
       </div>
       {wizardChecked && wizardOpen && (

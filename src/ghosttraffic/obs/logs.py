@@ -4,8 +4,50 @@ import asyncio
 import collections
 import json
 import logging
+import re
 import time
 from typing import Any
+
+
+# v0.12.56: strip common credential patterns from log lines before they
+# land in the bus (and thus the Debug tab / Logs tab / debug_errors
+# endpoint). Exception messages and tracebacks sometimes embed
+# credentials — e.g. a 407 error can echo back the proxy URL
+# including user:pass. Redacting here keeps those out of the UI and
+# out of support bundles.
+_SECRET_PATTERNS = [
+    # proxy URLs: user:pass@host
+    (re.compile(r"(https?://)([^:/\s]+):([^@/\s]+)@", re.I),
+     r"\1***:***@"),
+    # Authorization: Bearer <token>
+    (re.compile(r"(authorization\s*[:=]\s*(?:bearer\s+)?)([\w\-\.=/+]{16,})",
+                re.I),
+     r"\1***"),
+    # API key headers (xi-api-key, x-api-key, api-key, auth)
+    (re.compile(r"((?:xi-|x-)?api[_-]?key\s*[:=]\s*)['\"]?([\w\-\.=/+]{16,})",
+                re.I),
+     r"\1***"),
+    # generic KEY=value where KEY contains SECRET/TOKEN/PASSWORD
+    (re.compile(r"((?:secret|token|password|passwd|apikey|api_key)"
+                r"\s*[=:]\s*)['\"]?([^\s'\"]{8,})",
+                re.I),
+     r"\1***"),
+]
+
+
+def _redact(msg: str) -> str:
+    """Scrub credential patterns from a single log message.
+    Idempotent — already-redacted strings pass through unchanged."""
+    if not msg or "***" in msg and len(msg) < 200:
+        # already scrubbed or too short to matter
+        pass
+    for pat, repl in _SECRET_PATTERNS:
+        try:
+            msg = pat.sub(repl, msg)
+        except Exception:
+            # Regex failure must never break logging.
+            continue
+    return msg
 
 
 class LogBus:
@@ -58,7 +100,7 @@ class LogBusHandler(logging.Handler):
                 "ts": record.created,
                 "level": record.levelname,
                 "logger": record.name,
-                "msg": record.getMessage(),
+                "msg": _redact(record.getMessage()),
             })
         except Exception:
             pass
