@@ -17,6 +17,14 @@ const TIP = {
   queue_err: 'Jobs that failed. Check Logs tab for the reason.',
 };
 
+function formatAge(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) return '—';
+  if (seconds < 60)       return `${seconds}s ago`;
+  if (seconds < 3600)     return `${Math.round(seconds / 60)}m ago`;
+  if (seconds < 86400)    return `${Math.round(seconds / 3600)}h ago`;
+  return `${Math.round(seconds / 86400)}d ago`;
+}
+
 export function Dashboard() {
   const { push } = useToast();
   const [stats, setStats] = useState<any>({ sessions: 0, impressions: 0,

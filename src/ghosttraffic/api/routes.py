@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.61"}
+    return {"ok": True, "version": "0.12.62"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -575,7 +575,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.61",
+        "version": "0.12.62",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -643,13 +643,23 @@ def stealth_status() -> dict:
     """What anti-detection layers are currently live. Chef can hit this
     endpoint to see whether the latest stealth upgrades actually loaded
     into the running binary (helpful after any install)."""
-    import inspect
     from ghosttraffic.browser import stealth as st
     from ghosttraffic.stealth_native import (
         curl_impersonate_available, chromium_is_patched,
         curl_cffi_available,
     )
-    src = inspect.getsource(st)
+    # v0.12.62: inspect.getsource fails in PyInstaller frozen builds
+    # because .py source files are compiled to bytecode and not shipped.
+    # Build a probe string from the JS template (where most stealth
+    # markers live) PLUS the names of public helpers on the module
+    # (where Python-side markers like client_hints_headers live). This
+    # covers all the string-presence checks below without reading the
+    # source file off disk.
+    src = (
+        (getattr(st, "_STEALTH_TEMPLATE", "") or "")
+        + "\n"
+        + "\n".join(dir(st))
+    )
     try:
         import patchright.async_api  # noqa
         patchright_engine = True
@@ -698,7 +708,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.61",
+        "version": "0.12.62",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
