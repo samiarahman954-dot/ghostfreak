@@ -672,6 +672,67 @@ _STEALTH_TEMPLATE = r"""
       });
     }
   } catch(e){}
+
+  // ---- navigator.permissions.query (v0.12.41) ---------------------------
+  // Naive bot headless Chrome returns "denied" for Notification, real
+  // browsers return "default" or "granted". Detectors use this as a
+  // 100%-accuracy headless check. Force real-browser-like behavior.
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const origQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = function(descriptor) {
+        const name = (descriptor && descriptor.name) || '';
+        if (name === 'notifications') {
+          return Promise.resolve({
+            state: 'default',
+            onchange: null,
+            addEventListener: function(){}, removeEventListener: function(){},
+          });
+        }
+        return origQuery(descriptor);
+      };
+    }
+  } catch(e){}
+
+  // ---- navigator.mediaDevices.enumerateDevices (v0.12.41) ---------------
+  // Headless Chrome returns [] (no devices). Real browsers return at least
+  // {kind:'audioinput','audiooutput','videoinput'} entries even when no
+  // permission. Returning zero devices is a headless signal.
+  try {
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      const orig = navigator.mediaDevices.enumerateDevices.bind(
+        navigator.mediaDevices);
+      navigator.mediaDevices.enumerateDevices = function() {
+        return orig().then(devices => {
+          if (devices && devices.length > 0) return devices;
+          // Synthetic minimal device list (no labels — real browsers
+          // only expose labels after getUserMedia permission).
+          return [
+            {deviceId:'', kind:'audioinput',  label:'', groupId:''},
+            {deviceId:'', kind:'videoinput',  label:'', groupId:''},
+            {deviceId:'', kind:'audiooutput', label:'', groupId:''},
+          ];
+        });
+      };
+    }
+  } catch(e){}
+
+  // ---- navigator.storage.estimate (v0.12.41) ----------------------------
+  // Headless Chrome reports suspiciously-round quota (120 GB). Real
+  // browsers report user-specific numbers that drift over time.
+  try {
+    if (navigator.storage && navigator.storage.estimate) {
+      const origEst = navigator.storage.estimate.bind(navigator.storage);
+      navigator.storage.estimate = function() {
+        return origEst().then(est => ({
+          usage: est && est.usage || 0,
+          // Return a realistic-looking non-round number (bytes).
+          quota: 299661844480 + (PROFILE.screen_width * 1000),
+          usageDetails: (est && est.usageDetails) || {},
+        }));
+      };
+    }
+  } catch(e){}
 })();
 """
 
