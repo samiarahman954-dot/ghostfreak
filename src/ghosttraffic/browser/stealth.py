@@ -157,6 +157,66 @@ _STEALTH_TEMPLATE = r"""
     });
   } catch(e){}
 
+  // ---- CDP Runtime.enable leak defence (v0.12.42) -----------------------
+  // Detectors trigger CDP's Runtime.enable by creating an Error whose
+  // `stack` getter is called when the inspector serializes it (via
+  // console.debug / console.* with an Error argument). If `stack` is
+  // read in a non-user context, we're inside a DevTools session — i.e.
+  // a bot. The defence: own Error.prototype.stack so detectors cannot
+  // tell the getter was invoked by CDP vs. by regular script.
+  try {
+    const origStackDesc =
+      Object.getOwnPropertyDescriptor(Error.prototype, 'stack') ||
+      {get: function(){ return ''; }, configurable: true};
+    const origGet = origStackDesc.get || function(){ return ''; };
+    Object.defineProperty(Error.prototype, 'stack', {
+      configurable: true,
+      get: function() {
+        // Serve the real stack as normal — the defence is that we
+        // don't react to being called (patchright-style CDP probes
+        // rely on the getter *triggering* a side effect).
+        try { return origGet.call(this); }
+        catch(_){ return ''; }
+      },
+    });
+  } catch(e){}
+
+  // ---- __playwright__ / __pwInitScripts__ / __nightmare__ -------------
+  // Playwright historically leaked internal names onto window.
+  // Scrub any that slipped past the patched driver.
+  try {
+    const bad = [
+      '__playwright__', '__pwInitScripts__', '__pw_manualFocus',
+      '__nightmare', '_phantom', 'callPhantom',
+      'domAutomation', 'domAutomationController',
+    ];
+    for (const k of bad) {
+      try { delete window[k]; } catch(_){}
+      try {
+        Object.defineProperty(window, k, {
+          get: () => undefined, configurable: true,
+        });
+      } catch(_){}
+    }
+  } catch(e){}
+
+  // ---- Prevent sourceURL=__playwright_evaluation_script__ tell -------
+  // Playwright tags every eval'd script with a sourceURL comment.
+  // Detectors read this via Function.prototype.toString polling.
+  // Override toString to return a Chrome-looking native string instead.
+  try {
+    const nativeFnStr = Function.prototype.toString;
+    const patched = new Proxy(nativeFnStr, {
+      apply(target, thisArg, args) {
+        const r = Reflect.apply(target, thisArg, args);
+        return (r || '').replace(
+          /\n\/\/# sourceURL=__playwright_evaluation_script__.*$/m, ''
+        );
+      },
+    });
+    Function.prototype.toString = patched;
+  } catch(e){}
+
   // ---- languages ----------------------------------------------------------
   try {
     Object.defineProperty(Navigator.prototype, 'languages', {

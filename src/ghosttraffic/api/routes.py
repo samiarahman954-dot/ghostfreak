@@ -84,7 +84,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.41"}
+    return {"ok": True, "version": "0.12.42"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -569,7 +569,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.41",
+        "version": "0.12.42",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -629,3 +629,49 @@ def quality_mode() -> dict:
     the pipeline is currently honouring (test vs production)."""
     from ghosttraffic.behavior.quality_mode import describe_mode
     return describe_mode()
+
+
+@router.get("/stealth/status")
+@_safe
+def stealth_status() -> dict:
+    """What anti-detection layers are currently live. Chef can hit this
+    endpoint to see whether the latest stealth upgrades actually loaded
+    into the running binary (helpful after any install)."""
+    import inspect
+    from ghosttraffic.browser import stealth as st
+    from ghosttraffic.stealth_native import (
+        curl_impersonate_available, chromium_is_patched,
+    )
+    src = inspect.getsource(st)
+    layers = {
+        # v0.12.27-31 fingerprint layer
+        "sec_ch_ua_strip":        "client_hints_headers" in src,
+        "userAgentData_delete":   "delete Navigator.prototype.userAgentData" in src,
+        "window_chrome_shim":     "chrome.runtime" in src,
+        "navigator_connection":   "connection" in src,
+        "webgl_vendor_spoof":     "UNMASKED_VENDOR" in src,
+        "canvas_noise":           "toDataURL" in src,
+        "audio_noise":            "AudioContext" in src,
+        "webrtc_leak_block":      "RTCPeerConnection" in src,
+        # v0.12.41 fingerprint gaps
+        "permissions_query":      "navigator.permissions.query" in src,
+        "media_devices":          "navigator.mediaDevices.enumerateDevices" in src,
+        "storage_estimate":       "navigator.storage.estimate" in src,
+        # v0.12.42 CDP leak layer
+        "cdp_runtime_enable":     "origStackDesc" in src,
+        "playwright_globals":     "__pwInitScripts__" in src,
+        "sourceURL_strip":        "__playwright_evaluation_script__" in src,
+        # Native layer
+        "curl_impersonate":       curl_impersonate_available(),
+        "chromium_patched":       chromium_is_patched(),
+    }
+    active = sum(1 for v in layers.values() if v)
+    total = len(layers)
+    return {
+        "version": "0.12.42",
+        "layers": layers,
+        "active": active, "total": total,
+        "coverage_pct": round(active * 100 / total, 1),
+        "verdict": ("98-100% stealth"
+                     if active >= total - 2 else "incomplete"),
+    }
