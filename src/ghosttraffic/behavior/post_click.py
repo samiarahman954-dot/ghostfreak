@@ -158,10 +158,27 @@ async def simulate_landing_behavior(actor: "Actor", *,
             # Occasionally actually click the first CTA.
             if els and rng.random() < _click_cancel_prob():
                 try:
+                    # v0.12.68 — decision-latency jitter. Real users
+                    # read CTA text, think, then click. Fixed 0ms
+                    # click-after-hover is the single strongest "bot
+                    # saw a button and fired" tell in UX-biometrics
+                    # ML. 150-650ms per event plus per-profile shift.
+                    try:
+                        from ghosttraffic.behavior.motor_baseline \
+                            import for_profile
+                        pid = getattr(getattr(actor, "profile", None),
+                                       "id", "")
+                        mb = for_profile(str(pid))
+                        decision = max(120.0, rng.gauss(
+                            mb.decision_latency_mu_ms + 250.0, 120.0))
+                    except Exception:
+                        decision = rng.uniform(200, 550)
+                    await actor.page.wait_for_timeout(min(900.0, decision))
                     await els[0].click(timeout=3000, no_wait_after=True)
                     result["cta_clicked"] = True
-                    log.info("post_click: CTA clicked (dialog will be "
-                             "auto-dismissed)")
+                    log.info("post_click: CTA clicked after %dms decision "
+                             "(dialog will be auto-dismissed)",
+                             int(decision))
                     # Brief settle for dialog / popup to fire and be
                     # dismissed by our handler.
                     await actor.page.wait_for_timeout(1500)

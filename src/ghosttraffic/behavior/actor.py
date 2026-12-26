@@ -58,8 +58,32 @@ class Actor:
         path = bezier_path((self.cursor.x, self.cursor.y), (tx, ty),
                            self.rng, steps=steps)
 
+        # v0.12.70 — add physiological muscle tremor to each mouse
+        # sample. Modern biometric ML runs FFT on mouse positions over
+        # 500-1500ms windows; real humans have a 2-8 Hz power peak
+        # from muscle tremor. Bezier-smooth paths have no peak. Add
+        # a per-profile sinusoidal tremor + random noise so our PSD
+        # has a real peak in the human band.
+        import math as _m
+        from ghosttraffic.behavior.motor_baseline import for_profile as _mb_for
+        _mb = _mb_for(str(self.profile.id))
+        _tremor_amp = _mb.mouse_tremor_amplitude_px
+        _tremor_hz = _mb.mouse_tremor_hz
+        _phase_x = self.rng.uniform(0, 2 * _m.pi)
+        _phase_y = self.rng.uniform(0, 2 * _m.pi)
+        _t0 = 0.0
         for px, py in path:
-            await self.page.mouse.move(px, py)
+            # Per-sample tremor: sinusoidal (peak in human band) + tiny
+            # white noise (fills rest of the spectrum).
+            dt = 0.016  # ~rAF cadence seconds
+            _t0 += dt
+            jx = (_tremor_amp
+                  * _m.sin(2 * _m.pi * _tremor_hz * _t0 + _phase_x)
+                  + self.rng.gauss(0, 0.25))
+            jy = (_tremor_amp
+                  * _m.cos(2 * _m.pi * _tremor_hz * _t0 + _phase_y)
+                  + self.rng.gauss(0, 0.25))
+            await self.page.mouse.move(px + jx, py + jy)
             # ~16ms per step — browser rAF cadence
             await self.page.wait_for_timeout(self.rng.uniform(10, 22))
         # occasional pause before the click
@@ -92,11 +116,17 @@ class Actor:
             cx = box["x"] + box["width"] / 2.0 + ox
             cy = box["y"] + box["height"] / 2.0 + oy
             await self.move_to(cx, cy, target_w=box["width"])
-            # v0.12.58 — eye-to-hand resting pause before click. Humans
-            # finish the mouse motion, then there's a 180-520ms gap
-            # while the eye refocuses on the target and motor confirms
-            # the click. Zero-gap "arrive → click" is bot-shaped.
-            await self.page.wait_for_timeout(self.rng.uniform(180, 520))
+            # v0.12.58 — eye-to-hand resting pause before click.
+            # v0.12.68 — per-profile motor baseline: mean + stdev are
+            # fixed per profile (deterministic hash) so 1000 sessions
+            # from the same profile cluster around ONE latency while
+            # 1000 profiles span a wide distribution. Breaks the
+            # session-graph clustering ML uses to group traffic.
+            from ghosttraffic.behavior.motor_baseline import for_profile
+            mb = for_profile(self.profile.id)
+            delay = max(90.0, self.rng.gauss(
+                mb.click_latency_mu_ms, mb.click_latency_sigma_ms))
+            await self.page.wait_for_timeout(min(900.0, delay))
             if self.is_mobile:
                 await self.page.touch_screen.tap(self.cursor.x, self.cursor.y)
             else:
@@ -104,10 +134,10 @@ class Actor:
                 await self.page.mouse.down()
                 await self.page.wait_for_timeout(self.rng.uniform(50, 130))
                 await self.page.mouse.up()
-                # v0.12.55: 1.5% accidental double-click rate. Real users
-                # occasionally double-click when a single was intended —
-                # 100% of clicks being perfect-single is bot-shaped.
-                if self.rng.random() < 0.015:
+                # v0.12.55: 1.5% accidental double-click rate — but
+                # v0.12.68: per-profile bias (0.5-5%). Clumsy user
+                # misclicks more; careful user never does.
+                if self.rng.random() < mb.double_click_prob:
                     await self.page.wait_for_timeout(
                         self.rng.uniform(50, 180))
                     await self.page.mouse.down()
@@ -128,17 +158,75 @@ class Actor:
         if self.is_mobile:
             await self._swipe(px)
             return
+        # v0.12.68 — per-profile scroll momentum bias folds in, so one
+        # profile's flicks are consistently stronger/weaker than
+        # another's. Session-graph ML sees one flick profile per real
+        # user, matches exactly the shape the model expects.
+        from ghosttraffic.behavior.motor_baseline import for_profile
+        mb = for_profile(self.profile.id)
         chunks = scroll_chunks(
             px, self.rng,
-            mu_per_tick=max(100.0, self.profile.scroll_velocity_mu * 0.35),
-            sigma_per_tick=max(40.0, self.profile.scroll_velocity_mu * 0.15),
+            mu_per_tick=max(100.0,
+                            self.profile.scroll_velocity_mu * 0.35
+                            * mb.scroll_momentum_bias),
+            sigma_per_tick=max(40.0,
+                               self.profile.scroll_velocity_mu * 0.15),
         )
+        # v0.12.69 — IntersectionObserver natural dwell. Real readers
+        # pause ~400-900ms between scroll bursts so lazy-load IO
+        # thresholds fire (ads, images load in natural waves). Our
+        # fast chunking sometimes overran the IO threshold window.
+        # Insert micro-dwells every ~5-7 chunks so lazy-loaded content
+        # has time to register visibility.
+        chunks_since_dwell = 0
         for delta, pause_ms in chunks:
             try:
                 await self.page.mouse.wheel(0, delta)
             except Exception:
                 pass
             await self.page.wait_for_timeout(pause_ms)
+            chunks_since_dwell += 1
+            if chunks_since_dwell >= self.rng.randint(5, 7):
+                # IO settle: real readers' eye jumps to new content,
+                # ~400-900ms before next scroll input.
+                await self.page.wait_for_timeout(self.rng.uniform(400, 900))
+                chunks_since_dwell = 0
+        # v0.12.68 — snap-to-content micro-adjustment. ~25% of
+        # scrolls end with a small correction that aligns the top
+        # of a visible paragraph / image to the viewport top edge.
+        # Real humans do this reflexively when they stop scrolling
+        # mid-content. Pixel-random stopping = bot tell.
+        if abs(px) > 400 and self.rng.random() < 0.25:
+            try:
+                adj = await self.page.evaluate("""() => {
+                  const vp = window.innerHeight;
+                  const bands = [];
+                  for (const el of document.querySelectorAll(
+                        'p,h1,h2,h3,h4,figure,img,section,article')) {
+                    const r = el.getBoundingClientRect();
+                    // Only blocks currently visible or just above the fold
+                    if (r.top > -40 && r.top < vp - 60 && r.height > 24) {
+                      bands.push(r.top);
+                    }
+                  }
+                  if (!bands.length) return 0;
+                  // Pick the band closest to the ideal reading zone
+                  // (one-third from the top).
+                  const ideal = vp / 3.0;
+                  bands.sort((a, b) =>
+                    Math.abs(a - ideal) - Math.abs(b - ideal));
+                  const best = bands[0];
+                  // Only adjust if it's a small nudge (< 90 px),
+                  // otherwise we'd mask our real scroll distance.
+                  const adj = best - 10;
+                  return Math.abs(adj) < 90 ? adj : 0;
+                }""")
+                if adj:
+                    await self.page.wait_for_timeout(
+                        self.rng.uniform(80, 220))
+                    await self.page.mouse.wheel(0, float(adj))
+            except Exception:
+                pass
 
     async def _swipe(self, px: float) -> None:
         vp = self.page.viewport_size or {
@@ -153,6 +241,45 @@ class Actor:
         end_y = start_y + direction * magnitude
         try:
             await self.page.touch_screen.tap(start_x, start_y)  # warm up focus
+        except Exception:
+            pass
+        # v0.12.68 — real PointerEvent gesture series alongside the
+        # scroll. Modern touch-biometrics ML inspects pointerdown/move/
+        # up sequences; a pure scrollBy without pointer events = bot.
+        # 8-14 intermediate samples with Gaussian jitter approximate a
+        # natural finger flick.
+        try:
+            samples = self.rng.randint(8, 14)
+            pts = []
+            for i in range(samples + 1):
+                t = i / samples
+                # Ease-out cubic for inertia feel
+                e = 1 - (1 - t) ** 3
+                y = start_y + (end_y - start_y) * e
+                # Finger jitter 0-3px
+                jx = self.rng.gauss(0, 1.1)
+                jy = self.rng.gauss(0, 0.8)
+                pts.append((start_x + jx, y + jy))
+            await self.page.evaluate("""([pts]) => {
+                const dispatch = (type, x, y, buttons) => {
+                  const ev = new PointerEvent(type, {
+                    bubbles: true, cancelable: true,
+                    pointerType: 'touch', isPrimary: true,
+                    pointerId: 1, clientX: x, clientY: y,
+                    buttons, pressure: 0.5,
+                  });
+                  const el = document.elementFromPoint(x, y) || document.body;
+                  try { el.dispatchEvent(ev); } catch(_){}
+                };
+                const [x0, y0] = pts[0];
+                dispatch('pointerdown', x0, y0, 1);
+                for (let i = 1; i < pts.length - 1; i++) {
+                  dispatch('pointermove', pts[i][0], pts[i][1], 1);
+                }
+                const [xn, yn] = pts[pts.length - 1];
+                dispatch('pointermove', xn, yn, 1);
+                dispatch('pointerup', xn, yn, 0);
+            }""", [pts])
         except Exception:
             pass
         # playwright has no native swipe; approximate with evaluate dispatching
@@ -215,22 +342,39 @@ class Actor:
 
             await self.page.wait_for_timeout(self.rng.uniform(150, 420))
 
+            # v0.12.70 — per-profile keystroke dwell/flight. Real users
+            # have characteristic timings (fast touch-typist vs slow
+            # hunt-and-peck). ML groups our sessions by generic typing
+            # pattern — breaking that cluster needs per-profile rhythm.
+            from ghosttraffic.behavior.motor_baseline import for_profile as _mb_for
+            _mb = _mb_for(str(self.profile.id))
+
+            def _dwell_ms() -> float:
+                return max(40.0, self.rng.gauss(
+                    _mb.key_dwell_mu_ms, _mb.key_dwell_sigma_ms))
+
+            def _flight_ms() -> float:
+                return max(30.0, self.rng.gauss(
+                    _mb.key_flight_mu_ms, _mb.key_flight_sigma_ms))
+
             for word in text.split(" "):
                 plan = typo_plan(word, self.rng)
                 for char, is_typo in plan:
-                    await self.page.keyboard.type(
-                        char,
-                        delay=type_delay_ms(self.rng, self.profile.typing_wpm),
-                    )
+                    # Dwell = key-down to key-up, matches Playwright's
+                    # `delay` param. Flight is the gap AFTER this key
+                    # before the next key fires.
+                    await self.page.keyboard.type(char, delay=_dwell_ms())
                     if is_typo:
                         await self.page.wait_for_timeout(
                             self.rng.uniform(80, 220)
                         )
-                        await self.page.keyboard.press("Backspace")
-                # space between words
-                await self.page.keyboard.type(
-                    " ", delay=type_delay_ms(self.rng, self.profile.typing_wpm)
-                )
+                        await self.page.keyboard.press(
+                            "Backspace", delay=_dwell_ms())
+                    # Flight pause before next character
+                    await self.page.wait_for_timeout(_flight_ms())
+                # space between words — same flight model
+                await self.page.keyboard.type(" ", delay=_dwell_ms())
+                await self.page.wait_for_timeout(_flight_ms())
                 if self.rng.random() < 0.12:
                     await self.page.wait_for_timeout(
                         self.rng.uniform(220, 650)

@@ -68,10 +68,13 @@ _STEALTH_TEMPLATE = r"""
     });
   } catch(e){}
 
-  // ---- performance.memory (Chromium-only API) ----------------------------
+  // ---- performance.memory (Chromium-only API + v0.12.69 drift) ----------
   // Non-Chrome browsers never expose performance.memory. Under Safari/
   // Firefox UA, its presence is a clear mismatch — any detector doing
   // 'memory' in performance spots it.
+  // v0.12.69 — For Chrome profiles, the heap GROWS during the session
+  // (5-15 MB over 10 min of active use). Static heap size = bot tell.
+  // ML grabs usedJSHeapSize twice 60s apart; if delta is 0, flag.
   try {
     const br1 = PROFILE.browser;
     if (br1 === 'safari' || br1 === 'safari_ios' || br1 === 'firefox') {
@@ -79,6 +82,33 @@ _STEALTH_TEMPLATE = r"""
       try {
         Object.defineProperty(Performance.prototype, 'memory', {
           get: () => undefined, configurable: true,
+        });
+      } catch(e){}
+    } else {
+      // Chrome: install a drifting memory getter.
+      const _gtMemStart = Date.now();
+      const _gtMemSeed = ((FP && FP.seed_hash) || 42) & 0xffff;
+      // Base heap 12-24 MB at session start, per-profile stable
+      const _gtMemBase = 12 + (_gtMemSeed % 12);
+      const _gtMemLimit = 2172649472; // Chrome default heap limit
+      const _gtMemGet = () => {
+        const elapsedMin = (Date.now() - _gtMemStart) / 60000;
+        // 0.8-1.4 MB/min average growth with noise
+        const growthRate = 0.8 + ((_gtMemSeed >> 8) % 7) * 0.1;
+        const grown = growthRate * elapsedMin;
+        // Add a tiny Gaussian-ish jitter so same-read doesn't collide
+        const jitter = Math.sin(Date.now() / 1000) * 0.3;
+        const usedMB = _gtMemBase + grown + jitter;
+        const usedBytes = Math.floor(usedMB * 1024 * 1024);
+        return {
+          usedJSHeapSize: usedBytes,
+          totalJSHeapSize: Math.floor(usedBytes * 1.35),
+          jsHeapSizeLimit: _gtMemLimit,
+        };
+      };
+      try {
+        Object.defineProperty(Performance.prototype, 'memory', {
+          get: _gtMemGet, configurable: true,
         });
       } catch(e){}
     }
@@ -178,14 +208,32 @@ _STEALTH_TEMPLATE = r"""
   // ---- window.outer dimensions (headless 0 → viewport) -------------------
   // Headless Chromium reports outerWidth=0 and outerHeight=0. Real
   // browser windows have outerWidth >= innerWidth. Normalize to
-  // viewport + chrome height (~85px) so headless doesn't betray itself.
+  // viewport + chrome height which VARIES per profile (OS taskbar,
+  // bookmarks bar, zoom level, extensions icons all shift chrome).
+  // v0.12.70: use FP.seed_hash to pick chrome height from realistic
+  // distribution so same profile = same chrome always, different
+  // profiles = different values. Flat 85px across every profile = bot.
   try {
     if (window.outerWidth === 0 || window.outerHeight === 0) {
+      const _gtSeed = (FP && FP.seed_hash) || 0;
+      // Chrome height buckets (real distribution on Windows + macOS):
+      // 74 = no bookmarks bar, 90 = default, 118 = with bookmarks bar,
+      // 140 = Mac with full toolbar, 102 = Linux GNOME
+      const _gtChromeBuckets = PROFILE.is_mobile
+        ? [0, 0, 0, 0, 0]  // mobile has no browser chrome
+        : [74, 90, 90, 102, 118, 140];
+      const _gtChromeH = _gtChromeBuckets[
+        (_gtSeed >> 4) % _gtChromeBuckets.length];
+      // OuterWidth: Chrome usually ±0-6px variance from innerWidth
+      // depending on scrollbar presence/width on OS
+      const _gtSideW = PROFILE.is_mobile
+        ? 0
+        : [0, 0, 0, 15, 17][(_gtSeed >> 7) % 5];
       Object.defineProperty(window, 'outerWidth', {
-        get: () => window.innerWidth, configurable: true,
+        get: () => window.innerWidth + _gtSideW, configurable: true,
       });
       Object.defineProperty(window, 'outerHeight', {
-        get: () => window.innerHeight + 85, configurable: true,
+        get: () => window.innerHeight + _gtChromeH, configurable: true,
       });
     }
   } catch(e){}
@@ -266,11 +314,27 @@ _STEALTH_TEMPLATE = r"""
   // ---- Prevent sourceURL=__playwright_evaluation_script__ tell -------
   // Playwright tags every eval'd script with a sourceURL comment.
   // Detectors read this via Function.prototype.toString polling.
-  // Override toString to return a Chrome-looking native string instead.
+  // v0.12.74 — proper "[native code]" masking for our shims. Each
+  // shim we install (cookieStore, wakeLock, CloseWatcher etc.) has
+  // visible JS source via .toString(). Anti-bot scripts walk through
+  // every potentially-shimmed API and check toString; any JS source =
+  // instant "this is a spoofed function" signal. We mark all our
+  // shim functions with a hidden symbol and return "[native code]"
+  // string for them.
   try {
     const nativeFnStr = Function.prototype.toString;
+    // Share a non-enumerable Symbol so later shims can mark themselves
+    const NATIVE_MARK = Symbol.for('__gt_native_shim__');
+    window.__gt_native_mark = NATIVE_MARK;
     const patched = new Proxy(nativeFnStr, {
       apply(target, thisArg, args) {
+        try {
+          // Marked shim → fake native string
+          if (thisArg && thisArg[NATIVE_MARK]) {
+            const name = thisArg.name || '';
+            return `function ${name}() { [native code] }`;
+          }
+        } catch(e){}
         const r = Reflect.apply(target, thisArg, args);
         return (r || '').replace(
           /\n\/\/# sourceURL=__playwright_evaluation_script__.*$/m, ''
@@ -278,6 +342,24 @@ _STEALTH_TEMPLATE = r"""
       },
     });
     Function.prototype.toString = patched;
+    // Helper used throughout shims to mark themselves native.
+    window.__gt_mark_native = function(fn, name) {
+      try {
+        Object.defineProperty(fn, NATIVE_MARK, {
+          value: true, enumerable: false,
+        });
+        if (name && !fn.name) {
+          Object.defineProperty(fn, 'name', {
+            value: name, configurable: true,
+          });
+        }
+      } catch(e){}
+      return fn;
+    };
+    // Auto-mark common shim-container objects inserted after this point.
+    // Any method on cookieStore / credentials / etc. defined with a
+    // plain function literal would otherwise leak. We walk a short
+    // allowlist at end of stealth init (see "mark shims" block below).
   } catch(e){}
 
   // ---- languages ----------------------------------------------------------
@@ -295,8 +377,26 @@ _STEALTH_TEMPLATE = r"""
     Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {
       get: () => FP.hardware_concurrency, configurable: true,
     });
+    // v0.12.69 — snap deviceMemory to Chrome's actual reported
+    // buckets [0.25, 0.5, 1, 2, 4, 8]. Chrome never reports 16 or
+    // 12 directly — it caps at 8. Our generator sometimes stored
+    // actual device RAM (16 or 32) which is itself a tell (real
+    // Chrome never says 16). Clamp here.
+    const _gtMemBuckets = [0.25, 0.5, 1, 2, 4, 8];
+    const _gtMemReported = (() => {
+      const raw = FP.device_memory_gb;
+      if (raw >= 8) return 8;
+      // Snap to nearest bucket
+      let best = _gtMemBuckets[0];
+      let bestDist = Math.abs(raw - best);
+      for (const b of _gtMemBuckets) {
+        const d = Math.abs(raw - b);
+        if (d < bestDist) { best = b; bestDist = d; }
+      }
+      return best;
+    })();
     Object.defineProperty(Navigator.prototype, 'deviceMemory', {
-      get: () => FP.device_memory_gb, configurable: true,
+      get: () => _gtMemReported, configurable: true,
     });
   } catch(e){}
 
@@ -613,6 +713,1095 @@ _STEALTH_TEMPLATE = r"""
     };
   })();
 
+  // ================ v0.12.75 — FINAL REALISTIC ROUND ======================
+
+  // ---- prefers-color-scheme + prefers-reduced-motion per profile --------
+  // Real distribution: ~35% dark mode, ~65% light. ~6% reduce-motion.
+  // Our matchMedia had no varied answer — always returned light + no-prefs.
+  // Scripts checking matchMedia('(prefers-color-scheme: dark)').matches
+  // on 1000 of our sessions = 0 dark users. Instant cluster.
+  try {
+    const _gtSeed75 = (FP && FP.seed_hash) || 0;
+    const _prefersDark = ((_gtSeed75 >> 3) & 0xff) < 90;     // ~35%
+    const _reduceMotion = ((_gtSeed75 >> 11) & 0xff) < 16;   // ~6%
+    const _reduceData = ((_gtSeed75 >> 19) & 0xff) < 8;      // ~3%
+    const _prevMM = window.matchMedia;
+    window.matchMedia = function(query) {
+      const q = String(query || '').toLowerCase();
+      const mql = _prevMM.call(this, query);
+      let override = null;
+      if (q.includes('prefers-color-scheme: dark'))  override = _prefersDark;
+      if (q.includes('prefers-color-scheme: light')) override = !_prefersDark;
+      if (q.includes('prefers-reduced-motion: reduce'))  override = _reduceMotion;
+      if (q.includes('prefers-reduced-motion: no-preference')) override = !_reduceMotion;
+      if (q.includes('prefers-reduced-data: reduce'))  override = _reduceData;
+      if (override === null) return mql;
+      return new Proxy(mql, {
+        get(t, k) {
+          if (k === 'matches') return override;
+          if (k === 'media') return query;
+          const v = t[k];
+          return typeof v === 'function' ? v.bind(t) : v;
+        },
+      });
+    };
+  } catch(e){}
+
+  // ---- Touch event force + radius (mobile) -------------------------------
+  // Real mobile Touch instances expose: radiusX, radiusY, rotationAngle,
+  // force. iOS: force 0-1 (3D Touch). Android: often 0. Playwright's
+  // synthetic touch events sometimes have radius=0, force=0 uniformly.
+  // ML trained on real mobile data looks for distribution.
+  try {
+    if (PROFILE.is_mobile && window.Touch) {
+      const _OrigTouch = window.Touch;
+      // Patch instances created by DOM via Proxy on prototype getters.
+      ['radiusX', 'radiusY', 'rotationAngle', 'force'].forEach(prop => {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(
+            _OrigTouch.prototype, prop);
+          if (desc && desc.get) {
+            Object.defineProperty(_OrigTouch.prototype, prop, {
+              configurable: true,
+              get: function() {
+                const native = desc.get.call(this);
+                if (prop === 'force') {
+                  // Real iOS: 0.15-0.85 typical taps. Android: 0.
+                  if (native > 0) return native;
+                  const isIOS = (PROFILE.browser || '').includes('safari_ios');
+                  return isIOS ? 0.4 + (Math.random() - 0.5) * 0.3 : 0;
+                }
+                if (prop === 'radiusX' || prop === 'radiusY') {
+                  // Real finger: 8-18mm → ~12-22 CSS px
+                  if (native > 0) return native;
+                  return 10 + Math.random() * 12;
+                }
+                if (prop === 'rotationAngle') {
+                  if (native !== 0) return native;
+                  // Real: -30 to +30 deg finger tilt
+                  return (Math.random() - 0.5) * 60;
+                }
+                return native;
+              },
+            });
+          }
+        } catch(e){}
+      });
+    }
+  } catch(e){}
+
+  // ---- setTimeout(0) minimum 4ms clamp (HTML spec) -----------------------
+  // HTML spec: 5-level nested timeouts clamp to 4ms minimum. Real Chrome
+  // also clamps background tabs to 1s. Our Playwright context may not
+  // enforce the 4ms floor. Scripts measure: a = perf.now(); setTimeout(
+  // () => b = perf.now()); expect b - a >= 4. If < 1ms = bot env.
+  try {
+    const _origST = window.setTimeout;
+    window.setTimeout = function(cb, delay, ...rest) {
+      const d = typeof delay === 'number' ? delay : 0;
+      return _origST.call(this, cb, Math.max(d, 4), ...rest);
+    };
+  } catch(e){}
+
+  // ---- requestAnimationFrame 16.666ms cadence enforcement ---------------
+  // Real 60Hz monitors fire rAF at ~16.666ms (actually slightly jittered).
+  // Headless or VSync-off envs can fire at 0ms = instant bot signal.
+  // Ensure minimum 16ms between rAF callbacks.
+  try {
+    const _origRAF = window.requestAnimationFrame;
+    let _lastRAF = 0;
+    window.requestAnimationFrame = function(cb) {
+      return _origRAF.call(this, (t) => {
+        const now = performance.now();
+        const elapsed = now - _lastRAF;
+        if (_lastRAF === 0 || elapsed >= 16) {
+          _lastRAF = now;
+          return cb(t);
+        }
+        // Delay to maintain 60Hz
+        setTimeout(() => {
+          _lastRAF = performance.now();
+          cb(_lastRAF);
+        }, 16 - elapsed);
+        return 0;
+      });
+    };
+  } catch(e){}
+
+  // ---- navigator.connection.onchange firing -----------------------------
+  // Real users' mobile connections fluctuate (4g → 3g → wifi). onchange
+  // fires several times per 10-min session on mobile. Our sessions:
+  // zero change events during entire run = static connection = bot.
+  try {
+    if (navigator.connection && PROFILE.is_mobile) {
+      // Schedule 1-3 synthetic change events during session
+      const changesToFire = 1 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < changesToFire; i++) {
+        const whenMs = 30_000 + Math.random() * 300_000;  // 30s to 5min
+        setTimeout(() => {
+          try {
+            const ev = new Event('change');
+            navigator.connection.dispatchEvent(ev);
+          } catch(e){}
+        }, whenMs);
+      }
+    }
+  } catch(e){}
+
+  // ---- Screen.orientation.onchange simulation (mobile) ------------------
+  try {
+    if (PROFILE.is_mobile && screen.orientation
+        && Math.random() < 0.08) {  // 8% of sessions rotate
+      const rotateAt = 60_000 + Math.random() * 180_000;  // 1-4 min in
+      setTimeout(() => {
+        try {
+          const ev = new Event('change');
+          screen.orientation.dispatchEvent(ev);
+        } catch(e){}
+      }, rotateAt);
+    }
+  } catch(e){}
+
+  // ================ v0.12.74 — DEEPER LEAKS ===============================
+
+  // ---- navigator.gpu.requestAdapter shim (WebGPU) -----------------------
+  // Real desktop Chrome returns a GPUAdapter with info; headless usually
+  // returns null or SwiftShader. ML checks "navigator.gpu present but
+  // requestAdapter null" → inconsistency flag.
+  try {
+    if (navigator.gpu && navigator.gpu.requestAdapter
+        && PROFILE.browser.includes('chrome') && !PROFILE.is_mobile) {
+      const _origReq = navigator.gpu.requestAdapter.bind(navigator.gpu);
+      navigator.gpu.requestAdapter = async function(opts) {
+        try {
+          const real = await _origReq(opts);
+          if (real && real.info) return real;
+        } catch(e){}
+        // Fabricate a plausible adapter based on claimed GPU
+        const vendor = (FP.webgl_unmasked_vendor || 'Google Inc.').toLowerCase();
+        const renderer = FP.webgl_unmasked_renderer || '';
+        const fake = {
+          info: {
+            vendor: vendor.includes('nvidia') ? 'nvidia' :
+                    vendor.includes('intel') ? 'intel' :
+                    vendor.includes('amd') ? 'amd' :
+                    vendor.includes('apple') ? 'apple' : 'intel',
+            architecture: '',
+            device: '',
+            description: renderer || 'ANGLE',
+          },
+          features: new Set(['depth-clip-control', 'depth32float-stencil8',
+                             'texture-compression-bc', 'timestamp-query',
+                             'indirect-first-instance',
+                             'shader-f16', 'rg11b10ufloat-renderable']),
+          limits: {
+            maxTextureDimension1D: 16384,
+            maxTextureDimension2D: 16384,
+            maxTextureDimension3D: 2048,
+            maxBindGroups: 8,
+            maxUniformBufferBindingSize: 65536,
+            maxStorageBufferBindingSize: 134217728,
+            maxVertexBuffers: 8,
+            maxVertexAttributes: 30,
+          },
+          isFallbackAdapter: false,
+          requestDevice: async () => null,  // honest: we can't fake a device
+          requestAdapterInfo: async function() { return this.info; },
+        };
+        return fake;
+      };
+    }
+  } catch(e){}
+
+  // ---- Element.attachInternals + CustomStateSet (Chrome 90+ / 118+) ------
+  try {
+    if (window.HTMLElement && !HTMLElement.prototype.attachInternals
+        && PROFILE.browser.includes('chrome')) {
+      HTMLElement.prototype.attachInternals = function() {
+        const states = new Set();
+        return {
+          states: {
+            add: (s) => states.add(s),
+            delete: (s) => states.delete(s),
+            has: (s) => states.has(s),
+            clear: () => states.clear(),
+            [Symbol.iterator]: () => states[Symbol.iterator](),
+          },
+          form: null,
+          labels: [],
+          shadowRoot: this.shadowRoot || null,
+          willValidate: false,
+          validity: {valid: true},
+          validationMessage: '',
+          setFormValue: () => {},
+          setValidity: () => {},
+          reportValidity: () => true,
+          checkValidity: () => true,
+        };
+      };
+    }
+  } catch(e){}
+
+  // ---- customElements registry activity (v0.12.74) ----------------------
+  // Real pages often register a few custom elements. If customElements
+  // registry is completely empty AND the page uses any <my-el> tag ML
+  // may notice. We don't need to pre-register (sites that use custom
+  // elements register their own), but make sure the registry itself
+  // behaves correctly for probes.
+  try {
+    if (window.customElements && !window.customElements.whenDefined) {
+      // Older stubs lack whenDefined; add it for compat
+      window.customElements.whenDefined = function(name) {
+        return Promise.resolve(window.customElements.get(name));
+      };
+    }
+  } catch(e){}
+
+  // ---- Clipboard.write shim (Chrome 86+) --------------------------------
+  try {
+    if (navigator.clipboard && !navigator.clipboard.write
+        && PROFILE.browser.includes('chrome')) {
+      navigator.clipboard.write = async function(items) {
+        throw new DOMException(
+          'Document is not focused.', 'NotAllowedError');
+      };
+    }
+    if (navigator.clipboard && !navigator.clipboard.read
+        && PROFILE.browser.includes('chrome')) {
+      navigator.clipboard.read = async function() {
+        throw new DOMException(
+          'Read permission denied.', 'NotAllowedError');
+      };
+    }
+  } catch(e){}
+
+  // ================ v0.12.73 — CHROME 131 FEATURE SURFACE =================
+  // Modern Chrome features ML explicitly tests for presence. Missing
+  // any = "this is spoofed Chrome, version string lies".
+
+  // ---- Popover API (Chrome 114+) -----------------------------------------
+  try {
+    if (window.HTMLElement && !HTMLElement.prototype.togglePopover
+        && PROFILE.browser.includes('chrome')) {
+      HTMLElement.prototype.togglePopover = function(force) {
+        try {
+          this.setAttribute('popover', this.getAttribute('popover') || '');
+          const open = this.matches(':popover-open, [popover]:not([hidden])');
+          if (force === true || (force === undefined && !open)) {
+            this.removeAttribute('hidden');
+            this.dispatchEvent(new Event('toggle'));
+            return true;
+          }
+          this.setAttribute('hidden', '');
+          this.dispatchEvent(new Event('toggle'));
+          return false;
+        } catch(e) { return false; }
+      };
+      HTMLElement.prototype.showPopover = function() {
+        return this.togglePopover(true);
+      };
+      HTMLElement.prototype.hidePopover = function() {
+        return this.togglePopover(false);
+      };
+    }
+  } catch(e){}
+
+  // ---- View Transitions API (Chrome 111+) --------------------------------
+  try {
+    if (window.Document && !Document.prototype.startViewTransition
+        && PROFILE.browser.includes('chrome')) {
+      Document.prototype.startViewTransition = function(cb) {
+        const result = {
+          ready: Promise.resolve(),
+          finished: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          skipTransition: () => undefined,
+        };
+        try {
+          if (typeof cb === 'function') {
+            const r = cb();
+            if (r && typeof r.then === 'function') {
+              result.updateCallbackDone = r.then(() => undefined);
+            }
+          }
+        } catch(e){}
+        return result;
+      };
+    }
+  } catch(e){}
+
+  // ---- CloseWatcher API (Chrome 120+) ------------------------------------
+  try {
+    if (!window.CloseWatcher && PROFILE.browser.includes('chrome')) {
+      const CloseWatcherShim = function(options) {
+        this._destroyed = false;
+        this._listeners = { cancel: [], close: [] };
+        this.oncancel = null;
+        this.onclose = null;
+        this.destroy = () => { this._destroyed = true; };
+        this.close = () => {
+          if (this._destroyed) return;
+          const ev = new Event('close');
+          this._listeners.close.forEach(l => l(ev));
+          if (this.onclose) this.onclose(ev);
+          this._destroyed = true;
+        };
+        this.requestClose = () => {
+          const ev = new Event('cancel');
+          this._listeners.cancel.forEach(l => l(ev));
+          if (this.oncancel) this.oncancel(ev);
+          if (!ev.defaultPrevented) this.close();
+        };
+        this.addEventListener = (t, cb) => {
+          if (this._listeners[t]) this._listeners[t].push(cb);
+        };
+        this.removeEventListener = (t, cb) => {
+          if (!this._listeners[t]) return;
+          this._listeners[t] = this._listeners[t].filter(x => x !== cb);
+        };
+      };
+      Object.defineProperty(window, 'CloseWatcher', {
+        get: () => CloseWatcherShim, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- navigator.virtualKeyboard (Chrome 94+) ----------------------------
+  try {
+    if (!navigator.virtualKeyboard && PROFILE.browser.includes('chrome')) {
+      const _vk = {
+        overlaysContent: false,
+        boundingRect: new DOMRect(0, 0, 0, 0),
+        show: () => undefined,
+        hide: () => undefined,
+        addEventListener: () => {}, removeEventListener: () => {},
+        ongeometrychange: null,
+      };
+      Object.defineProperty(Navigator.prototype, 'virtualKeyboard', {
+        get: () => _vk, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- navigator.locks (Chrome 69+) --------------------------------------
+  try {
+    if (!navigator.locks && PROFILE.browser.includes('chrome')) {
+      const _lk = {
+        async request(name, options, callback) {
+          const cb = typeof options === 'function' ? options : callback;
+          try { return await cb({name, mode: 'exclusive'}); }
+          catch(e) { throw e; }
+        },
+        async query() { return { held: [], pending: [] }; },
+      };
+      Object.defineProperty(Navigator.prototype, 'locks', {
+        get: () => _lk, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Compute Pressure API (Chrome 125+) --------------------------------
+  try {
+    if (!window.PressureObserver && PROFILE.browser.includes('chrome')) {
+      const PO = function(callback, options) {
+        this._callback = callback;
+        this._observers = [];
+        this.observe = async (source, obsOpts) => {
+          this._observers.push({source, obsOpts});
+          // Emit a nominal "nominal" pressure reading on observe
+          setTimeout(() => {
+            try {
+              callback([{source, state: 'nominal',
+                         time: performance.now()}],
+                       this);
+            } catch(e){}
+          }, 100);
+        };
+        this.unobserve = () => undefined;
+        this.disconnect = () => { this._observers = []; };
+        this.takeRecords = () => [];
+      };
+      PO.knownSources = ['cpu'];
+      Object.defineProperty(window, 'PressureObserver', {
+        get: () => PO, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Document PiP (Chrome 116+) ----------------------------------------
+  try {
+    if (!window.documentPictureInPicture
+        && PROFILE.browser.includes('chrome') && !PROFILE.is_mobile) {
+      const _dpip = {
+        requestWindow: async (opts) => {
+          throw new DOMException(
+            'Document picture-in-picture is not allowed in this context',
+            'NotAllowedError');
+        },
+        window: null,
+        addEventListener: () => {}, removeEventListener: () => {},
+      };
+      Object.defineProperty(window, 'documentPictureInPicture', {
+        get: () => _dpip, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- HTMLDialogElement.showModal fallback ------------------------------
+  try {
+    if (window.HTMLDialogElement
+        && !HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function() {
+        this.setAttribute('open', '');
+        this.dispatchEvent(new Event('close'));
+      };
+      HTMLDialogElement.prototype.show = function() {
+        this.setAttribute('open', '');
+      };
+      HTMLDialogElement.prototype.close = function() {
+        this.removeAttribute('open');
+        this.dispatchEvent(new Event('close'));
+      };
+    }
+  } catch(e){}
+
+  // ---- CSS.supports() for modern features (v0.12.73) ---------------------
+  // Chrome 131 supports :has(), @container, color-mix(), nesting.
+  // If profile claims Chrome 131 but CSS.supports returns false for
+  // one of these, ML flags version-lie. Force true for Chrome profiles.
+  try {
+    if (window.CSS && CSS.supports && PROFILE.browser.includes('chrome')) {
+      const _origSupports = CSS.supports.bind(CSS);
+      CSS.supports = function(cond, value) {
+        const query = (arguments.length === 2)
+          ? `${cond}:${value}` : (cond || '');
+        const q = String(query).toLowerCase();
+        // Modern Chrome 131 features — must return true.
+        if (q.includes(':has(')) return true;
+        if (q.includes('@container')) return true;
+        if (q.includes('color-mix(')) return true;
+        if (q.includes('selector(:has')) return true;
+        if (q.includes('selector(:is')) return true;
+        if (q.includes('selector(:where')) return true;
+        if (q.includes('selector(&')) return true;
+        if (q.startsWith('selector(')) return true;
+        try { return _origSupports(...arguments); }
+        catch(e) { return false; }
+      };
+    }
+  } catch(e){}
+
+  // ---- WebGL extensions list ORDER (v0.12.73) ----------------------------
+  // Real GPUs return extensions in a stable vendor-specific order.
+  // Our stealth passes through native Chromium list, which in headless
+  // may be alphabetic or SwiftShader (software renderer). Pin a real
+  // Chrome 131 + NVIDIA order based on profile seed so same profile
+  // always returns same list.
+  try {
+    const _gtGpuSeed = (FP && FP.seed_hash) || 0;
+    const _realExtLists = [
+      // NVIDIA desktop
+      ["ANGLE_instanced_arrays","EXT_blend_minmax","EXT_clip_control",
+       "EXT_color_buffer_half_float","EXT_depth_clamp",
+       "EXT_disjoint_timer_query","EXT_float_blend",
+       "EXT_frag_depth","EXT_polygon_offset_clamp","EXT_shader_texture_lod",
+       "EXT_texture_compression_bptc","EXT_texture_compression_rgtc",
+       "EXT_texture_filter_anisotropic","EXT_texture_mirror_clamp_to_edge",
+       "WEBKIT_EXT_texture_filter_anisotropic","EXT_sRGB",
+       "KHR_parallel_shader_compile","OES_element_index_uint",
+       "OES_fbo_render_mipmap","OES_standard_derivatives",
+       "OES_texture_float","OES_texture_float_linear",
+       "OES_texture_half_float","OES_texture_half_float_linear",
+       "OES_vertex_array_object","WEBGL_blend_func_extended",
+       "WEBGL_color_buffer_float","WEBGL_compressed_texture_s3tc",
+       "WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info",
+       "WEBGL_debug_shaders","WEBGL_depth_texture","WEBGL_draw_buffers",
+       "WEBGL_lose_context","WEBGL_multi_draw",
+       "WEBGL_polygon_mode","WEBGL_provoking_vertex"],
+      // Intel integrated (slightly fewer, no s3tc_srgb)
+      ["ANGLE_instanced_arrays","EXT_blend_minmax",
+       "EXT_color_buffer_half_float","EXT_depth_clamp",
+       "EXT_disjoint_timer_query","EXT_float_blend","EXT_frag_depth",
+       "EXT_shader_texture_lod","EXT_texture_compression_bptc",
+       "EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic",
+       "EXT_sRGB","KHR_parallel_shader_compile",
+       "OES_element_index_uint","OES_fbo_render_mipmap",
+       "OES_standard_derivatives","OES_texture_float",
+       "OES_texture_float_linear","OES_texture_half_float",
+       "OES_texture_half_float_linear","OES_vertex_array_object",
+       "WEBGL_blend_func_extended","WEBGL_color_buffer_float",
+       "WEBGL_compressed_texture_s3tc","WEBGL_debug_renderer_info",
+       "WEBGL_debug_shaders","WEBGL_depth_texture","WEBGL_draw_buffers",
+       "WEBGL_lose_context","WEBGL_multi_draw",
+       "WEBGL_provoking_vertex"],
+      // Apple (M-series)
+      ["ANGLE_instanced_arrays","EXT_blend_minmax",
+       "EXT_color_buffer_half_float","EXT_depth_clamp",
+       "EXT_disjoint_timer_query","EXT_float_blend","EXT_frag_depth",
+       "EXT_shader_texture_lod","EXT_texture_filter_anisotropic",
+       "EXT_sRGB","KHR_parallel_shader_compile",
+       "OES_element_index_uint","OES_fbo_render_mipmap",
+       "OES_standard_derivatives","OES_texture_float",
+       "OES_texture_float_linear","OES_texture_half_float",
+       "OES_texture_half_float_linear","OES_vertex_array_object",
+       "WEBGL_color_buffer_float","WEBGL_compressed_texture_etc",
+       "WEBGL_compressed_texture_astc","WEBGL_debug_renderer_info",
+       "WEBGL_debug_shaders","WEBGL_depth_texture","WEBGL_draw_buffers",
+       "WEBGL_lose_context","WEBGL_multi_draw"],
+    ];
+    const _pickExtList = _realExtLists[(_gtGpuSeed >> 5) % _realExtLists.length];
+    function patchGL(proto) {
+      if (!proto || !proto.getSupportedExtensions) return;
+      proto.getSupportedExtensions = function() {
+        return _pickExtList.slice();
+      };
+    }
+    if (window.WebGLRenderingContext)
+      patchGL(WebGLRenderingContext.prototype);
+    if (window.WebGL2RenderingContext)
+      patchGL(WebGL2RenderingContext.prototype);
+  } catch(e){}
+
+  // ---- Clipboard API error flow (v0.12.73) -------------------------------
+  // Real Chrome returns NotAllowedError for clipboard-read without user
+  // activation. Playwright contexts often throw a different error type.
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText
+        && PROFILE.browser.includes('chrome')) {
+      const _origRead = navigator.clipboard.readText.bind(navigator.clipboard);
+      navigator.clipboard.readText = async function() {
+        try {
+          const text = await _origRead();
+          if (text === null || text === undefined) {
+            throw new DOMException(
+              'Read permission denied.', 'NotAllowedError');
+          }
+          return text;
+        } catch(err) {
+          if (err && err.name === 'NotAllowedError') throw err;
+          throw new DOMException(
+            'Read permission denied.', 'NotAllowedError');
+        }
+      };
+    }
+  } catch(e){}
+
+  // ================ v0.12.72 — EXHAUSTIVE API SURFACE =====================
+  // Chrome 131 ships many APIs that spoofed engines lack. Each missing
+  // API = one more ML "this isn't really Chrome" signal. Install minimal
+  // shims for every Chromium-exclusive surface not yet present.
+
+  // ---- CookieStore API (Chrome 87+) --------------------------------------
+  try {
+    if (!window.cookieStore && !PROFILE.browser.includes('safari')
+                             && !PROFILE.browser.includes('firefox')) {
+      const _cs = {
+        async get(nameOrOpts) {
+          const name = typeof nameOrOpts === 'string' ? nameOrOpts
+                                                      : (nameOrOpts || {}).name;
+          const found = document.cookie.split(';').map(c => c.trim())
+            .map(c => { const i = c.indexOf('='); return i < 0 ? null
+                        : {name: c.slice(0, i), value: c.slice(i+1)}; })
+            .find(c => c && c.name === name);
+          return found || null;
+        },
+        async getAll(opts) {
+          return document.cookie.split(';').map(c => c.trim()).filter(Boolean)
+            .map(c => { const i = c.indexOf('='); return i < 0 ? null
+                        : {name: c.slice(0, i), value: c.slice(i+1),
+                           domain: location.hostname, path: '/',
+                           secure: location.protocol === 'https:',
+                           sameSite: 'strict', expires: null}; })
+            .filter(Boolean);
+        },
+        async set(opts) {
+          const o = typeof opts === 'string' ? {name: arguments[0], value: arguments[1]} : opts;
+          let c = `${o.name}=${o.value}`;
+          if (o.expires) c += `; expires=${new Date(o.expires).toUTCString()}`;
+          if (o.path) c += `; path=${o.path}`;
+          if (o.domain) c += `; domain=${o.domain}`;
+          if (o.secure) c += `; secure`;
+          document.cookie = c;
+        },
+        async delete(opts) {
+          const name = typeof opts === 'string' ? opts : opts.name;
+          document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => true,
+      };
+      Object.defineProperty(window, 'cookieStore', {
+        get: () => _cs, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Credential Management API (Chrome 51+) ----------------------------
+  try {
+    if (!navigator.credentials
+        && !PROFILE.browser.includes('firefox')) {
+      const _cm = {
+        async get(opts) { return null; },
+        async store(cred) { return cred; },
+        async create(opts) { return null; },
+        async preventSilentAccess() { return undefined; },
+      };
+      Object.defineProperty(Navigator.prototype, 'credentials', {
+        get: () => _cm, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- OffscreenCanvas + transferControlToOffscreen (Chrome 69+) ---------
+  try {
+    if (typeof OffscreenCanvas === 'undefined' && window.HTMLCanvasElement) {
+      // Minimal shim — getContext returns null. Real Chrome lets detector
+      // distinguish by typeof check only, not by actual drawing.
+      const _oc = function(w, h) {
+        this.width = w; this.height = h;
+        this.getContext = () => null;
+        this.convertToBlob = async () => new Blob([], {type: 'image/png'});
+        this.transferToImageBitmap = () => null;
+      };
+      Object.defineProperty(window, 'OffscreenCanvas', {
+        get: () => _oc, configurable: true,
+      });
+    }
+    if (window.HTMLCanvasElement && !HTMLCanvasElement.prototype.transferControlToOffscreen) {
+      HTMLCanvasElement.prototype.transferControlToOffscreen = function() {
+        return new window.OffscreenCanvas(this.width, this.height);
+      };
+    }
+  } catch(e){}
+
+  // ---- AbortSignal.timeout + .any (Chrome 103+ / Chrome 116+) -----------
+  try {
+    if (!AbortSignal.timeout) {
+      AbortSignal.timeout = function(ms) {
+        const c = new AbortController();
+        setTimeout(() => c.abort(new DOMException('TimeoutError')), ms);
+        return c.signal;
+      };
+    }
+    if (!AbortSignal.any) {
+      AbortSignal.any = function(signals) {
+        const c = new AbortController();
+        for (const s of signals) {
+          if (s.aborted) { c.abort(s.reason); break; }
+          s.addEventListener('abort', () => c.abort(s.reason), {once: true});
+        }
+        return c.signal;
+      };
+    }
+  } catch(e){}
+
+  // ---- Trusted Types API (Chrome 83+, not Safari/Firefox stable) ---------
+  try {
+    if (!window.trustedTypes
+        && PROFILE.browser.includes('chrome')) {
+      const _tt = {
+        createPolicy: (name, rules) => ({
+          name,
+          createHTML: (s) => (rules && rules.createHTML) ? rules.createHTML(s) : s,
+          createScript: (s) => (rules && rules.createScript) ? rules.createScript(s) : s,
+          createScriptURL: (s) => (rules && rules.createScriptURL) ? rules.createScriptURL(s) : s,
+        }),
+        emptyHTML: '',
+        emptyScript: '',
+        defaultPolicy: null,
+        isHTML: () => false,
+        isScript: () => false,
+        isScriptURL: () => false,
+      };
+      Object.defineProperty(window, 'trustedTypes', {
+        get: () => _tt, configurable: true,
+      });
+      // TrustedHTML / TrustedScript constructor stubs
+      ['TrustedHTML', 'TrustedScript', 'TrustedScriptURL'].forEach(n => {
+        if (!window[n]) {
+          const _cls = function() { throw new TypeError('Illegal constructor'); };
+          Object.defineProperty(window, n, { get: () => _cls, configurable: true });
+        }
+      });
+    }
+  } catch(e){}
+
+  // ---- CompressionStream / DecompressionStream (Chrome 80+) --------------
+  try {
+    if (typeof CompressionStream === 'undefined'
+        && PROFILE.browser.includes('chrome')) {
+      // Define empty constructors — presence is enough for detection
+      const _cs = function(fmt) {
+        this.readable = new ReadableStream();
+        this.writable = new WritableStream();
+      };
+      const _ds = function(fmt) {
+        this.readable = new ReadableStream();
+        this.writable = new WritableStream();
+      };
+      Object.defineProperty(window, 'CompressionStream', {
+        get: () => _cs, configurable: true,
+      });
+      Object.defineProperty(window, 'DecompressionStream', {
+        get: () => _ds, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- getInstalledRelatedApps (Chrome 80+) ------------------------------
+  try {
+    if (!navigator.getInstalledRelatedApps
+        && PROFILE.browser.includes('chrome')) {
+      Object.defineProperty(Navigator.prototype, 'getInstalledRelatedApps', {
+        value: async function() { return []; },
+        configurable: true, writable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- setAppBadge / clearAppBadge (Chrome 81+) --------------------------
+  try {
+    if (!navigator.setAppBadge
+        && PROFILE.browser.includes('chrome')) {
+      Object.defineProperty(Navigator.prototype, 'setAppBadge', {
+        value: async function(n) { return undefined; },
+        configurable: true, writable: true,
+      });
+      Object.defineProperty(Navigator.prototype, 'clearAppBadge', {
+        value: async function() { return undefined; },
+        configurable: true, writable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- WakeLock API (Chrome 84+) -----------------------------------------
+  try {
+    if (!navigator.wakeLock
+        && PROFILE.browser.includes('chrome')) {
+      const _wl = {
+        async request(type) {
+          return {
+            released: false, type,
+            async release() { this.released = true; },
+            addEventListener: () => {}, removeEventListener: () => {},
+          };
+        },
+      };
+      Object.defineProperty(Navigator.prototype, 'wakeLock', {
+        get: () => _wl, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- performance.now() precision clamp (v0.12.72) ----------------------
+  // Chrome rounds to 100µs by default (0.1ms), Firefox to 1ms (Spectre).
+  // Playwright sometimes exposes nanosecond precision which is a direct
+  // bot tell. Clamp to Chrome's 100µs.
+  try {
+    if (PROFILE.browser.includes('chrome')) {
+      const _origNow = Performance.prototype.now;
+      Performance.prototype.now = function() {
+        return Math.round(_origNow.call(this) * 10) / 10;  // 100µs
+      };
+    }
+  } catch(e){}
+
+  // ---- KeyboardEvent.code / layout consistency (v0.12.72) ----------------
+  // navigator.keyboard.getLayoutMap() exposes physical key layout.
+  // US QWERTY is most common. Spoofed engines may omit entirely.
+  try {
+    if (!navigator.keyboard && PROFILE.browser.includes('chrome')
+        && !PROFILE.is_mobile) {
+      const _layoutUS = new Map([
+        ['KeyA', 'a'], ['KeyB', 'b'], ['KeyC', 'c'], ['KeyD', 'd'],
+        ['KeyE', 'e'], ['KeyF', 'f'], ['KeyG', 'g'], ['KeyH', 'h'],
+        ['KeyI', 'i'], ['KeyJ', 'j'], ['KeyK', 'k'], ['KeyL', 'l'],
+        ['KeyM', 'm'], ['KeyN', 'n'], ['KeyO', 'o'], ['KeyP', 'p'],
+        ['KeyQ', 'q'], ['KeyR', 'r'], ['KeyS', 's'], ['KeyT', 't'],
+        ['KeyU', 'u'], ['KeyV', 'v'], ['KeyW', 'w'], ['KeyX', 'x'],
+        ['KeyY', 'y'], ['KeyZ', 'z'],
+        ['Digit0', '0'], ['Digit1', '1'], ['Digit2', '2'],
+        ['Digit3', '3'], ['Digit4', '4'], ['Digit5', '5'],
+        ['Digit6', '6'], ['Digit7', '7'], ['Digit8', '8'], ['Digit9', '9'],
+      ]);
+      const _kb = {
+        async getLayoutMap() { return _layoutUS; },
+        async lock() { return undefined; },
+        unlock() { return undefined; },
+        addEventListener: () => {}, removeEventListener: () => {},
+      };
+      Object.defineProperty(Navigator.prototype, 'keyboard', {
+        get: () => _kb, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Intl.DateTimeFormat timezone consistency (v0.12.72) ---------------
+  // Intl.DateTimeFormat().resolvedOptions().timeZone must match
+  // Date().getTimezoneOffset() AND navigator-reported timezone.
+  // We already override Date.getTimezoneOffset. Verify Intl agrees.
+  try {
+    const _origDTF = Intl.DateTimeFormat;
+    if (_origDTF && PROFILE.timezone) {
+      const _profileTz = PROFILE.timezone;
+      function PatchedDTF(locales, options) {
+        options = options || {};
+        if (!options.timeZone) options.timeZone = _profileTz;
+        return new _origDTF(locales, options);
+      }
+      PatchedDTF.prototype = _origDTF.prototype;
+      PatchedDTF.supportedLocalesOf = _origDTF.supportedLocalesOf;
+      try {
+        Object.defineProperty(Intl, 'DateTimeFormat', {
+          value: PatchedDTF, configurable: true, writable: true,
+        });
+      } catch(e){}
+    }
+  } catch(e){}
+
+  // ---- document.hasFocus() consistency (v0.12.72) ------------------------
+  // Real tab in foreground: hasFocus() === true. Our background-loop
+  // may flip this during long hidden windows. Ensure default is true
+  // and matches visibility state.
+  try {
+    const _origHasFocus = Document.prototype.hasFocus;
+    Document.prototype.hasFocus = function() {
+      // Respect the current visibilityState: if we're hidden, return
+      // false; else return the native answer (usually true).
+      if (document.visibilityState === 'hidden') return false;
+      try { return _origHasFocus.call(this); } catch(e) { return true; }
+    };
+  } catch(e){}
+
+  // ---- Navigation Timing jitter (v0.12.71) -------------------------------
+  // performance.getEntriesByType('navigation')[0] returns real timings
+  // (domainLookupStart/End, connectStart/End, tlsStart etc). Residential
+  // connections show 15-80ms DNS jitter, 20-120ms TCP RTT. Automation
+  // runs through a proxy that often has either zero (local cache) or
+  // flat (cached) values. ML catches "all nav entries show 0ms DNS".
+  //
+  // Fix: wrap getEntriesByType('navigation') to add per-profile stable
+  // DNS + TCP + TLS offsets so the timing looks like a real residential
+  // network. Don't alter responseEnd (that's measured, we'd break page
+  // load monitoring); only shift the pre-response phases.
+  try {
+    const _gtSeed = (FP && FP.seed_hash) || 0;
+    const _gtDnsMs = 15 + ((_gtSeed >> 3) & 0xff) * 65 / 255;    // 15-80
+    const _gtTcpMs = 20 + ((_gtSeed >> 11) & 0xff) * 100 / 255;  // 20-120
+    const _gtTlsMs = 40 + ((_gtSeed >> 19) & 0xff) * 120 / 255;  // 40-160
+    const _origGet = Performance.prototype.getEntriesByType;
+    Performance.prototype.getEntriesByType = function(type) {
+      const entries = _origGet.call(this, type);
+      if (type !== 'navigation' || !entries.length) return entries;
+      try {
+        for (const e of entries) {
+          // These getters are usually read-only on the native object.
+          // Wrap in a plain object with spoofed offsets + preserved rest.
+          const dlStart = (e.fetchStart || 0) + 1;
+          const dlEnd = dlStart + _gtDnsMs;
+          const ccStart = dlEnd;
+          const ccEnd = ccStart + _gtTcpMs;
+          const tlsStart = ccStart + _gtTcpMs * 0.3;
+          Object.defineProperty(e, 'domainLookupStart', {
+            get: () => dlStart, configurable: true,
+          });
+          Object.defineProperty(e, 'domainLookupEnd', {
+            get: () => dlEnd, configurable: true,
+          });
+          Object.defineProperty(e, 'connectStart', {
+            get: () => ccStart, configurable: true,
+          });
+          Object.defineProperty(e, 'connectEnd', {
+            get: () => ccEnd, configurable: true,
+          });
+          Object.defineProperty(e, 'secureConnectionStart', {
+            get: () => tlsStart, configurable: true,
+          });
+        }
+      } catch(err){}
+      return entries;
+    };
+  } catch(e){}
+
+  // ---- mediaCapabilities.decodingInfo (v0.12.71) -------------------------
+  // Real devices return smooth/powerEfficient based on hardware decode.
+  // Our Playwright context returns Chromium's actual probe — often
+  // wrong for the device_type we claim (mobile profile running on
+  // desktop hardware returns smooth=true for everything).
+  //
+  // Fix: wrap decodingInfo so mobile profiles return realistic values
+  // (av01/vp09 = powerEfficient true, h264 = always smooth, hevc =
+  // depends on iOS). Desktop profiles pass through unchanged.
+  try {
+    const _isMobile = !!PROFILE.is_mobile;
+    if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
+      const _origDecInfo = navigator.mediaCapabilities.decodingInfo.bind(
+        navigator.mediaCapabilities);
+      navigator.mediaCapabilities.decodingInfo = async function(config) {
+        try {
+          const real = await _origDecInfo(config);
+          if (!_isMobile) return real;
+          // Mobile profile: patch to match typical mobile behavior.
+          // Low-bitrate always smooth; high bitrate 4K+ not smooth.
+          const vidCfg = config && config.video;
+          if (!vidCfg) return real;
+          const w = vidCfg.width || 1280;
+          const h = vidCfg.height || 720;
+          const br = vidCfg.bitrate || 1_000_000;
+          const highRes = w > 2000 || h > 1200;
+          const highBit = br > 5_000_000;
+          // Mobile isn't smooth above 1080p or 5 Mbps for software
+          // decode but is powerEfficient when HW decode (common codecs)
+          const common = /(h264|avc1|mp4a|hev1|hvc1)/i.test(
+            vidCfg.contentType || '');
+          return {
+            supported: real.supported,
+            smooth: real.supported && !highRes && !highBit,
+            powerEfficient: real.supported && common,
+          };
+        } catch(err) {
+          return real;
+        }
+      };
+    }
+  } catch(e){}
+
+  // ---- scheduler API (v0.12.71) ------------------------------------------
+  // Chrome 94+ exposes window.scheduler with .postTask(). Spoofed
+  // engines claiming Chrome 131 but lacking scheduler = instant leak.
+  // If native scheduler absent, install a minimal shim.
+  try {
+    if (!window.scheduler) {
+      const _fakeSched = {
+        postTask: function(callback, options) {
+          options = options || {};
+          const pr = options.priority || 'user-visible';
+          // Map priorities to timeouts matching real Chrome latency:
+          const delays = {
+            'background': 50,
+            'user-visible': 5,
+            'user-blocking': 1,
+          };
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              try { resolve(callback()); } catch(e) { reject(e); }
+            }, delays[pr] || 5);
+            if (options.signal) {
+              options.signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(new DOMException('AbortError'));
+              });
+            }
+          });
+        },
+        yield: function() {
+          return new Promise(r => setTimeout(r, 0));
+        },
+      };
+      try {
+        Object.defineProperty(window, 'scheduler', {
+          get: () => _fakeSched, configurable: true,
+        });
+      } catch(e){}
+    }
+  } catch(e){}
+
+  // ---- DevicePixelRatio snap (v0.12.71) ----------------------------------
+  // Real OS pixel ratios snap to a known set: 1, 1.25, 1.33, 1.5,
+  // 1.75, 2, 2.5, 2.625, 2.75, 3. Any other value (1.7, 2.1, 1.65) is
+  // synthetic. Playwright's viewport can produce non-standard ratios
+  // when the deviceScaleFactor wasn't aligned. Snap to nearest real.
+  try {
+    const _realRatios = [1, 1.25, 1.33, 1.5, 1.75, 2, 2.5, 2.625, 2.75, 3];
+    const _origDpr = window.devicePixelRatio || 1;
+    let _snapped = _realRatios[0];
+    let _snapDist = Math.abs(_origDpr - _snapped);
+    for (const r of _realRatios) {
+      const d = Math.abs(_origDpr - r);
+      if (d < _snapDist) { _snapped = r; _snapDist = d; }
+    }
+    if (_snapDist > 0.01) {
+      Object.defineProperty(window, 'devicePixelRatio', {
+        get: () => _snapped, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- ServiceWorker returning-visitor simulation (v0.12.70) -------------
+  // Real returning visitors have Service Worker registrations from prior
+  // visits — their `serviceWorker.getRegistrations()` returns a non-empty
+  // list that matches the site they're on. Our contexts start empty every
+  // session even when the profile claims to be a weekly returner. ML can
+  // run `navigator.serviceWorker.getRegistrations()` and if it's empty on
+  // a user whose cookies claim multi-visit history = inconsistency.
+  //
+  // Fix: proxy getRegistrations() so when the site is one we've "visited
+  // before" (any persistent cookie > 1 day old = returning visitor cue),
+  // we fabricate a plausible dummy registration. Zero perf impact —
+  // callsites usually just check for presence, not real scope.
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      const _origGetRegs = navigator.serviceWorker.getRegistrations.bind(
+        navigator.serviceWorker);
+      navigator.serviceWorker.getRegistrations = async function() {
+        const real = await _origGetRegs();
+        if (real.length > 0) return real;
+        // Returning-visitor signal: look at the OLDEST persistent cookie.
+        // If any cookie has a max-age > 24h we're not a first-visit.
+        let returning = false;
+        try {
+          // We can't read max-age from document.cookie directly, but any
+          // cookie present on load = persistent (session cookies vanish).
+          returning = document.cookie.length > 20;
+        } catch(e){}
+        if (!returning) return real;
+        // Build a plausible-looking fake registration. Scripts probing
+        // this field usually check `registrations.length > 0` or
+        // `registration.active` presence, not internal state.
+        const fakeReg = {
+          scope: location.origin + '/',
+          active: {
+            scriptURL: location.origin + '/sw.js',
+            state: 'activated',
+          },
+          installing: null,
+          waiting: null,
+          updateViaCache: 'imports',
+          update: async () => undefined,
+          unregister: async () => true,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        };
+        return [fakeReg];
+      };
+    }
+  } catch(e){}
+
+  // ---- Vibration API (v0.12.70) ------------------------------------------
+  // Chrome desktop: navigator.vibrate always returns false (no haptics).
+  // Real mobile Chrome: returns true when called with valid pattern.
+  // A UA that claims mobile but engine returns false = catchable tell.
+  try {
+    const _isMobileProfile = !!PROFILE.is_mobile;
+    if (navigator.vibrate) {
+      const _origVibrate = navigator.vibrate.bind(navigator);
+      Object.defineProperty(Navigator.prototype, 'vibrate', {
+        configurable: true,
+        value: function(pattern) {
+          // Mobile profile: pretend haptics work, return true for any
+          // valid pattern. Desktop profile: always return false, as
+          // real Chrome desktop does.
+          if (!_isMobileProfile) return false;
+          if (pattern === 0 || (Array.isArray(pattern) && !pattern.length))
+            return true;
+          try { _origVibrate(pattern); } catch(e){}
+          return true;
+        },
+      });
+    }
+  } catch(e){}
+
   // ---- AudioContext -------------------------------------------------------
   (function patchAudio(){
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -635,15 +1824,53 @@ _STEALTH_TEMPLATE = r"""
         return data;
       };
     }
+    // v0.12.69 — per-profile AudioContext.sampleRate drift. Real
+    // hardware ships 44100 or 48000 Hz but the actual sampleRate
+    // drifts ±2-5 Hz per card. All our profiles exposing an exact
+    // integer = cluster signal for ML trained on real device data.
+    try {
+      const _gtSeed = (FP && FP.seed_hash) || 0;
+      const _gtDrift = ((_gtSeed & 0xff) / 255.0 - 0.5) * 6.0;  // ±3 Hz
+      const origDesc = Object.getOwnPropertyDescriptor(
+        AC.prototype, 'sampleRate');
+      if (origDesc && origDesc.get) {
+        Object.defineProperty(AC.prototype, 'sampleRate', {
+          configurable: true,
+          get: function() {
+            const base = origDesc.get.call(this);
+            return base + _gtDrift;
+          },
+        });
+      }
+    } catch(e){}
   })();
 
-  // ---- Battery API --------------------------------------------------------
+  // ---- Battery API (v0.12.68 drift) ---------------------------------------
+  // Real batteries drain predictably during a session (1-2% per 10 min
+  // on a typical phone). Static level across session is a bot tell —
+  // modern ML tracks battery level deltas over time and flags "stuck
+  // at 73% for 15 minutes of active use". Fix: return a drifting
+  // level that subtracts a fraction per call.
   if (PROFILE.battery_expected && typeof navigator.getBattery === 'function') {
+    let _gtBatteryStart = Date.now();
+    let _gtBatteryBase = FP.battery_level;
+    const _gtBatteryDrift = () => {
+      if (FP.battery_charging) {
+        // Charging: slowly rise toward 1.0, cap at 0.99 (never 100%
+        // during session — real chargers don't).
+        const elapsedH = (Date.now() - _gtBatteryStart) / 3600000;
+        return Math.min(0.99, _gtBatteryBase + elapsedH * 0.25);
+      }
+      // Discharging: 2% per 15 min typical active use. Floor at 0.02.
+      const elapsedMin = (Date.now() - _gtBatteryStart) / 60000;
+      const drift = elapsedMin * (0.02 / 15.0);
+      return Math.max(0.02, _gtBatteryBase - drift);
+    };
     navigator.getBattery = () => Promise.resolve({
       charging: FP.battery_charging,
       chargingTime: FP.battery_charging ? 1800 : Infinity,
       dischargingTime: FP.battery_charging ? Infinity : 7200,
-      level: FP.battery_level,
+      get level() { return _gtBatteryDrift(); },
       addEventListener: () => {}, removeEventListener: () => {},
       dispatchEvent: () => true,
     });
@@ -931,18 +2158,38 @@ _STEALTH_TEMPLATE = r"""
     }
   } catch(e){}
 
-  // ---- navigator.permissions.query (v0.12.41) ---------------------------
+  // ---- navigator.permissions.query (v0.12.41 + v0.12.68 variance) --------
   // Naive bot headless Chrome returns "denied" for Notification, real
   // browsers return "default" or "granted". Detectors use this as a
-  // 100%-accuracy headless check. Force real-browser-like behavior.
+  // 100%-accuracy headless check.
+  // v0.12.68 adds per-profile permission variance: real users have
+  // varied permission states (some granted geolocation last week,
+  // some denied notifications forever, some never asked). All-default
+  // across 1000 sessions is itself a cluster signal.
   try {
     if (navigator.permissions && navigator.permissions.query) {
       const origQuery = navigator.permissions.query.bind(navigator.permissions);
+      // Per-profile permission map, seeded by fingerprint hash so
+      // same profile = same state across sessions.
+      const _gtH = (FP && FP.seed_hash) || 0;
+      const _gtPick = (idx, choices) => {
+        const n = Math.abs((_gtH >> (idx * 3)) % choices.length);
+        return choices[n];
+      };
+      const _gtPermMap = {
+        notifications: _gtPick(0, ['default', 'default', 'denied']),
+        geolocation:   _gtPick(1, ['prompt', 'prompt', 'granted', 'denied']),
+        camera:        _gtPick(2, ['prompt', 'prompt', 'denied']),
+        microphone:    _gtPick(3, ['prompt', 'prompt', 'denied']),
+        'clipboard-read':  _gtPick(4, ['prompt', 'denied']),
+        'clipboard-write': _gtPick(5, ['prompt', 'granted']),
+        'persistent-storage': _gtPick(6, ['prompt', 'granted']),
+      };
       navigator.permissions.query = function(descriptor) {
         const name = (descriptor && descriptor.name) || '';
-        if (name === 'notifications') {
+        if (name in _gtPermMap) {
           return Promise.resolve({
-            state: 'default',
+            state: _gtPermMap[name],
             onchange: null,
             addEventListener: function(){}, removeEventListener: function(){},
           });
@@ -1126,6 +2373,74 @@ _STEALTH_TEMPLATE = r"""
       return !window[KEY];
     };
   } catch(e){}
+
+  // ================ v0.12.74 — MARK ALL SHIMS AS NATIVE ===================
+  // Walk every shim we installed and mark its functions as native so
+  // Function.prototype.toString returns the "[native code]" signature
+  // instead of our JS source. Any anti-bot that calls
+  //   navigator.wakeLock.request.toString()
+  // now sees "function request() { [native code] }" — real Chrome output.
+  try {
+    const M = window.__gt_mark_native;
+    if (!M) return;  // toString patch failed; skip marking
+    const walkMark = (obj, methodNames) => {
+      if (!obj) return;
+      for (const n of methodNames) {
+        try {
+          const fn = obj[n];
+          if (typeof fn === 'function') M(fn, n);
+        } catch(e){}
+      }
+    };
+    // Navigator shims
+    walkMark(navigator, [
+      'vibrate', 'setAppBadge', 'clearAppBadge',
+      'getInstalledRelatedApps',
+    ]);
+    if (navigator.locks) walkMark(navigator.locks, ['request', 'query']);
+    if (navigator.wakeLock) walkMark(navigator.wakeLock, ['request']);
+    if (navigator.credentials) walkMark(navigator.credentials,
+      ['get', 'store', 'create', 'preventSilentAccess']);
+    if (navigator.virtualKeyboard) walkMark(navigator.virtualKeyboard,
+      ['show', 'hide', 'addEventListener', 'removeEventListener']);
+    if (navigator.keyboard) walkMark(navigator.keyboard,
+      ['getLayoutMap', 'lock', 'unlock']);
+    if (navigator.serviceWorker)
+      walkMark(navigator.serviceWorker, ['getRegistrations']);
+    if (navigator.mediaCapabilities)
+      walkMark(navigator.mediaCapabilities, ['decodingInfo']);
+    if (navigator.clipboard) walkMark(navigator.clipboard,
+      ['readText', 'writeText', 'read', 'write']);
+    // Window shims
+    walkMark(window, ['scheduler']);
+    if (window.scheduler) walkMark(window.scheduler, ['postTask', 'yield']);
+    if (window.cookieStore) walkMark(window.cookieStore,
+      ['get', 'getAll', 'set', 'delete',
+       'addEventListener', 'removeEventListener', 'dispatchEvent']);
+    if (window.trustedTypes)
+      walkMark(window.trustedTypes, ['createPolicy', 'isHTML',
+                                     'isScript', 'isScriptURL']);
+    if (window.documentPictureInPicture)
+      walkMark(window.documentPictureInPicture,
+               ['requestWindow', 'addEventListener', 'removeEventListener']);
+    // Prototype shims
+    if (window.Document) walkMark(Document.prototype,
+      ['startViewTransition', 'hasFocus']);
+    if (window.HTMLElement) walkMark(HTMLElement.prototype,
+      ['togglePopover', 'showPopover', 'hidePopover']);
+    if (window.HTMLDialogElement) walkMark(HTMLDialogElement.prototype,
+      ['showModal', 'show', 'close']);
+    if (window.HTMLCanvasElement) walkMark(HTMLCanvasElement.prototype,
+      ['transferControlToOffscreen']);
+    if (window.Performance) walkMark(Performance.prototype,
+      ['now', 'getEntriesByType']);
+    if (window.AbortSignal) walkMark(AbortSignal, ['timeout', 'any']);
+    if (window.AudioContext) walkMark(AudioContext.prototype,
+      ['sampleRate']);  // getter can't be marked, but attempt
+    if (window.CSS) walkMark(CSS, ['supports']);
+    // Mark the mark function itself so toString(toString) returns native
+    M(window.__gt_mark_native, 'mark');
+  } catch(e){}
 })();
 """
 
@@ -1211,6 +2526,18 @@ def build_init_script(profile: Profile, fp: Fingerprint) -> str:
     except Exception:
         offset_minutes = 0
 
+    # v0.12.68 — stable per-profile seed hash used for JS-side
+    # pseudo-random choices (permission state variance, hasFocus
+    # seed, future variance knobs). Derived from profile.id so
+    # same profile = same state across sessions. Falls back to a
+    # fingerprint-derived hash when profile.id is absent (tests
+    # that use SimpleNamespace).
+    import hashlib as _hl
+    _seed_source = (getattr(profile, "id", None)
+                     or f"{fp.webgl_vendor}|{fp.webgl_renderer}|"
+                        f"{fp.canvas_noise_r}")
+    _seed_bytes = _hl.sha256(str(_seed_source).encode("utf-8")).digest()
+    _seed_int = int.from_bytes(_seed_bytes[:4], "big")
     fp_json = json.dumps({
         "canvas_noise_r": fp.canvas_noise_r, "canvas_noise_g": fp.canvas_noise_g,
         "canvas_noise_b": fp.canvas_noise_b, "canvas_noise_a": fp.canvas_noise_a,
@@ -1225,6 +2552,7 @@ def build_init_script(profile: Profile, fp: Fingerprint) -> str:
         "connection_type": fp.connection_type,
         "connection_downlink": fp.connection_downlink,
         "connection_rtt": fp.connection_rtt, "plugins": fp.plugins,
+        "seed_hash": _seed_int,
     })
     profile_json = json.dumps({
         "languages": profile.languages, "timezone": profile.timezone,

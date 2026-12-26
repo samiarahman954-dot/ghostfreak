@@ -9,8 +9,12 @@ def test_click_off_center_randomization():
 
 
 def test_accidental_double_click_rate():
+    # v0.12.68 — moved the fixed 1.5% to per-profile motor baseline
+    # (0.5-5% range) so clumsy vs careful users differ. Guard only
+    # that a probability-gated double-click still exists.
     src = pathlib.Path("src/ghosttraffic/behavior/actor.py").read_text(encoding="utf-8")
-    assert "self.rng.random() < 0.015" in src
+    assert "mb.double_click_prob" in src, \
+        "double-click probability should come from per-profile motor baseline"
     assert "mouse.down()" in src
 
 

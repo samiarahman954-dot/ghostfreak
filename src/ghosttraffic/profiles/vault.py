@@ -176,7 +176,22 @@ class ProfileVault:
             return None
 
         in_hours = [c for c in ready if is_profile_active_hour(c, now)]
-        row = (in_hours[0] if in_hours else ready[0])
+        pool = in_hours if in_hours else ready
+
+        # v0.12.68 — return-rhythm nudge. 15% of profiles are tagged
+        # "weekly returners" with a stable preferred (DoW, hour) slot.
+        # When NOW matches their slot, bump them to the front so real
+        # habit-based repeat-visit patterns show in the traffic stream.
+        # Non-returners (85%) all score 0 → fall back to original order.
+        from ghosttraffic.behavior.return_rhythm import rhythm_score
+        def _r_score(p: Profile) -> float:
+            try:
+                tz_off = 0  # vault runs in UTC, local offset done inside
+                return rhythm_score(str(p.id), now, tz_offset_minutes=tz_off)
+            except Exception:
+                return 0.0
+        pool.sort(key=_r_score, reverse=True)
+        row = pool[0]
 
         row.locked_by = worker_id
         row.locked_until = lock_until

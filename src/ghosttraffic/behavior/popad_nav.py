@@ -64,6 +64,15 @@ async def click_through_popad(actor: "Actor", element: "ElementHandle", *,
         popup_task = asyncio.create_task(context.wait_for_event(
             "page", timeout=4_000))
         try:
+            # v0.12.69 — hover-settle before click. Real browsers paint
+            # :hover CSS state (background change, border, cursor-shift)
+            # over 50-200ms before the user commits. Click without that
+            # hover-settle interval = bot "saw it, clicked, 0ms gap".
+            try:
+                await element.hover(timeout=1_200)
+                await page.wait_for_timeout(rng.uniform(60, 200))
+            except Exception:
+                pass
             await element.click(timeout=4_000, delay=rng.uniform(40, 120))
         except Exception as e:
             log.debug("popad click raised: %r", e)

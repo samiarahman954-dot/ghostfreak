@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 
@@ -145,16 +146,45 @@ class JourneyRunner:
                                 actor,
                                 url=entry_step.payload["target_url"],
                             )
-                    dwelled = await on_target(
+                    # v0.12.68 — natural idle-event emission runs in
+                    # parallel with the dwell so the tab's event-type
+                    # distribution (visibility/focus/mouseout/key) looks
+                    # real. Modern ML catches sessions whose events are
+                    # only navigate + click; this fills the gap.
+                    from ghosttraffic.behavior.idle_events import \
+                        background_loop
+                    idle_task = asyncio.create_task(background_loop(
                         actor,
-                        min_seconds=step.payload["min_seconds"],
-                        max_seconds=step.payload["max_seconds"],
+                        duration_s=float(step.payload["max_seconds"]),
                         rng=self._rng,
-                        hover_selector=pick_hover_target(self._rng)
-                                       if camp and camp.view_only_mode else None,
-                    )
+                    ))
+                    try:
+                        dwelled = await on_target(
+                            actor,
+                            min_seconds=step.payload["min_seconds"],
+                            max_seconds=step.payload["max_seconds"],
+                            rng=self._rng,
+                            hover_selector=pick_hover_target(self._rng)
+                                           if camp and camp.view_only_mode else None,
+                        )
+                    finally:
+                        idle_task.cancel()
+                        try:
+                            await idle_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
                     result.dwell_seconds += dwelled
                     result.impressions += self._rng.randint(1, 3)
+                    # v0.12.68 — micro-interaction sprinkle at end of
+                    # target dwell. Zero chance of affecting the main
+                    # flow, raises selectionchange / contextmenu
+                    # events a real user produces but bots don't.
+                    try:
+                        from ghosttraffic.behavior.micro_interactions \
+                            import sprinkle
+                        await sprinkle(actor, rng=self._rng)
+                    except Exception:
+                        pass
                     # Linger on any ads now in viewport so they clock a
                     # viewable impression (MRC: >=1s continuous). Pays
                     # off in higher CPM — advertisers reward viewability.
