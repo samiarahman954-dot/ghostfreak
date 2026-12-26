@@ -40,12 +40,14 @@ class MotorBaseline:
     mouse_tremor_hz: float             # 2-8 Hz, real muscle tremor band
 
 
-def for_profile(profile_id: str) -> MotorBaseline:
+def for_profile(profile_id) -> MotorBaseline:
     """Return the stable baseline for a profile id. Deterministic:
-    the same id always gives the same baseline across restarts."""
+    the same id always gives the same baseline across restarts.
+
+    v0.12.80: coerce to str so UUID, bytes, or other id types work."""
     # SHA-256 for stable per-id randomness. Use byte slices as integers
     # to derive each parameter from a disjoint byte range.
-    h = hashlib.sha256(profile_id.encode("utf-8")).digest()
+    h = hashlib.sha256(str(profile_id).encode("utf-8")).digest()
     def _u(start: int, end: int) -> float:
         """Uniform in [0, 1) from a 2-byte slice."""
         return int.from_bytes(h[start:end], "big") / float(2 ** ((end - start) * 8))

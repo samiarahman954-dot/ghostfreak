@@ -21,8 +21,9 @@ import hashlib
 RETURNER_FRACTION = 0.15
 
 
-def _hash_digest(profile_id: str) -> bytes:
-    return hashlib.sha256(profile_id.encode("utf-8")).digest()
+def _hash_digest(profile_id) -> bytes:
+    # v0.12.80: coerce to str so UUID / bytes callers work
+    return hashlib.sha256(str(profile_id).encode("utf-8")).digest()
 
 
 def is_weekly_returner(profile_id: str) -> bool:
