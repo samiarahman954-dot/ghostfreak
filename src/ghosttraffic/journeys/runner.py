@@ -240,6 +240,21 @@ class JourneyRunner:
                         self.trace.step(step.label, "ok")
 
                 elif step.kind == StepKind.target:
+                    # v0.12.100 — attach ad-render monitor BEFORE any
+                    # target navigation so we catch every ad network
+                    # request/response/failure. At end of target dwell
+                    # we dump the verdict to debug so chef can SEE why
+                    # ads didn't fill.
+                    ad_monitor = None
+                    try:
+                        from ghosttraffic.behavior.ad_render_monitor import (
+                            AdRenderMonitor,
+                        )
+                        ad_monitor = AdRenderMonitor()
+                        ad_monitor.attach(actor.page)
+                    except Exception:
+                        ad_monitor = None
+
                     if not self._on_target_host(actor, plan):
                         # v0.12.91: mid-session recovery was using
                         # enter_direct which inflated "Direct / Unknown"
@@ -377,6 +392,19 @@ class JourneyRunner:
                             result.completed_steps.append(lbl)
                             if self.trace:
                                 self.trace.step(lbl, "ok")
+                    # v0.12.100 — flush ad monitor verdict to debug sink
+                    # so chef can see WHY ads did or didn't render.
+                    if ad_monitor is not None:
+                        try:
+                            ad_summary = await ad_monitor.summarize_and_log(
+                                actor.page)
+                            if self.trace:
+                                self.trace.step("ad_monitor",
+                                                 ad_summary.get("verdict", "?"),
+                                                 ad_summary)
+                        except Exception as e:
+                            log.debug("ad_monitor summarize failed: %r", e)
+
                     if self.trace:
                         self.trace.step(step.label, "ok",
                                          {"dwell": round(dwelled, 2)})

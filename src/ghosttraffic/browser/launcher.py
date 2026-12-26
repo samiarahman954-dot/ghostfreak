@@ -11,8 +11,10 @@ from ghosttraffic.stealth_native import chromium_is_patched, patched_chromium_pa
 
 CHROME_FLAGS_BASE = (
     "--disable-blink-features=AutomationControlled",
-    "--disable-features=IsolateOrigins,site-per-process,AutomationControlled,"
-    "PrivacySandboxAdsAPIs",
+    # v0.12.100 — do NOT disable the umbrella Chrome ad-APIs flag
+    # here; it killed ad delivery on monetized sites in earlier
+    # builds. Real Chrome 131 ships with it on by default.
+    "--disable-features=IsolateOrigins,site-per-process,AutomationControlled",
     "--no-default-browser-check",
     "--no-first-run",
     "--disable-dev-shm-usage",

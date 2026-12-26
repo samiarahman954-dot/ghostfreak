@@ -45,7 +45,8 @@ def test_runner_fallback_prefers_short_url_over_direct():
 
 def test_mid_session_recovery_uses_short_url():
     body = pathlib.Path("src/ghosttraffic/journeys/runner.py").read_text(encoding="utf-8")
-    target_block = body.split("elif step.kind == StepKind.target")[1][:800]
+    # v100 pushed ad-monitor setup into the same block; widen window
+    target_block = body.split("elif step.kind == StepKind.target")[1][:2000]
     assert "enter_via_short_url" in target_block
 
 

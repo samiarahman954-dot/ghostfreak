@@ -53,9 +53,14 @@ AD_NETWORK_HOSTS = frozenset({
     "revcontent.com", "zergnet.com", "onclasrv.com",
     # Common Adsterra share-link / smartlink hosts
     "boost-pages.com", "monolithictrend.com", "targetingbroker.com",
-    # PropellerAds
-    "propellerads.com", "propu.sh", "onclickperformance.com",
-    "onclkds.com", "eluxer.net", "quasarturnedinboard.com",
+    # PropellerAds / Monetag (same backend, rebranded for publishers)
+    "propellerads.com", "monetag.com", "propu.sh",
+    "onclickperformance.com", "onclkds.com", "eluxer.net",
+    "quasarturnedinboard.com",
+    # Monetag ROTATING serving + smartlink hosts
+    "quge5.com", "uplcm.com", "moutsamsamin.com",
+    "disorderstatus.ru", "kardmanav.com", "srvtrck.com",
+    "paxoben.com", "geviphone.com", "clcktrck.me",
     # HilltopAds
     "hilltopads.net", "sprintservesrv.com",
     # AdMaven / AdCash / common popunder networks
