@@ -47,8 +47,9 @@ async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
         except Exception:
             pass
     except Exception as e:
+        err_str = str(e)
         # v0.12.92: wait for pending nav to settle, then retry.
-        if "interrupted by another navigation" in str(e):
+        if "interrupted by another navigation" in err_str:
             try:
                 await page.wait_for_load_state("domcontentloaded",
                                                 timeout=10_000)
@@ -60,6 +61,28 @@ async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
                 return True
             except Exception:
                 pass
+        # v0.12.98: transient proxy / network errors — SmartProxy
+        # occasionally refuses CONNECT tunnels mid-rotation. Retry
+        # 2 times with growing backoff; usually succeeds on #2 or #3.
+        TRANSIENT_NET = (
+            "ERR_TUNNEL_CONNECTION_FAILED",
+            "ERR_PROXY_CONNECTION_FAILED",
+            "ERR_CONNECTION_RESET",
+            "ERR_CONNECTION_CLOSED",
+            "ERR_EMPTY_RESPONSE",
+            "ERR_SOCKS_CONNECTION_FAILED",
+            "ERR_NETWORK_CHANGED",
+            "ERR_NAME_NOT_RESOLVED",
+            "ERR_TIMED_OUT",
+        )
+        if any(code in err_str for code in TRANSIENT_NET):
+            for attempt in (1, 2):
+                try:
+                    await _aio.sleep(0.8 * attempt)
+                    await page.goto(url, **kwargs)
+                    return True
+                except Exception:
+                    continue
     # One retry with the loosest wait so SmartProxy's slow handshake
     # doesn't kill the whole session.
     try:

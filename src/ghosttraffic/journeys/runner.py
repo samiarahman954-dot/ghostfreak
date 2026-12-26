@@ -124,7 +124,18 @@ class JourneyRunner:
                 pass
             try:
                 if step.kind == StepKind.entry:
-                    ok = await self._do_entry(actor, step.payload)
+                    # v0.12.98: catch the initial entry's exception so a
+                    # transient ERR_TUNNEL etc triggers the retry chain
+                    # instead of aborting the whole session. This mirrors
+                    # how we handle retry alts below.
+                    try:
+                        ok = await self._do_entry(actor, step.payload)
+                    except Exception as _entry_err:
+                        log.info(
+                            "initial entry %s failed, trying alts: %r",
+                            step.payload.get("method"), _entry_err,
+                        )
+                        ok = False
                     from ghosttraffic.behavior.block_detector import detect_block
                     block_reason = (await detect_block(actor.page)) if ok else None
 
@@ -146,11 +157,32 @@ class JourneyRunner:
                         for alt in retry_pool[:2]:
                             alt_payload = dict(step.payload)
                             alt_payload["method"] = alt
-                            ok = await self._do_entry(actor, alt_payload)
+                            # v0.12.98: catch per-retry exceptions (e.g.
+                            # ERR_TUNNEL_CONNECTION_FAILED from a flaky
+                            # SmartProxy node) so one bad alt doesn't
+                            # fail the WHOLE entry step. Just mark ok=False
+                            # and move to the next alt, then fall through
+                            # to short_url/direct fallback if all alts fail.
+                            try:
+                                ok = await self._do_entry(actor, alt_payload)
+                            except Exception as _e:
+                                log.info(
+                                    "entry retry %s failed, trying next: %r",
+                                    alt, _e,
+                                )
+                                ok = False
+                                continue
                             if ok:
                                 block_reason = await detect_block(actor.page)
                                 if not block_reason:
                                     used_method = alt
+                                    # v0.12.98: update step.label so the
+                                    # error reflects which method actually
+                                    # ran (not the ORIGINAL entry method).
+                                    # Prevents confusing "entry:yahoo"
+                                    # errors that are really from the
+                                    # bing retry.
+                                    step.label = f"entry:{alt}"
                                     break
                                 ok = False
                         if not ok or block_reason:
