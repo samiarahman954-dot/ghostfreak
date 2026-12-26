@@ -33,13 +33,32 @@ _AD_HOST_PATTERNS = (
 
 
 def _is_ad_url(url: str) -> bool:
+    """Strict matching so similar-named non-ad domains don't
+    accidentally match. Pattern matches as a domain token:
+    exact host equals the pattern, or host ends in '.<pattern>'."""
     if not url:
         return False
     try:
         host = (urlparse(url).hostname or "").lower()
     except Exception:
         return False
-    return any(p in host for p in _AD_HOST_PATTERNS)
+    if not host:
+        return False
+    # Try full-domain pattern match first (e.g. "bauval.org" matches
+    # bauval.org and cdn.bauval.org but NOT notbauval.org)
+    for p in _AD_HOST_PATTERNS:
+        if "." in p:
+            if host == p or host.endswith("." + p):
+                return True
+        else:
+            # Single-word pattern (e.g. "adsterra", "quge5") — must
+            # be a domain LABEL in host, not substring. "adsterra"
+            # matches adsterra.com, cdn.adsterra.io, but not
+            # "fakeadsterratrick.com"
+            labels = host.split(".")
+            if p in labels:
+                return True
+    return False
 
 
 class AdRenderMonitor:
@@ -51,8 +70,8 @@ class AdRenderMonitor:
         self.ad_failures: list[dict] = []
         self.console_errors: list[str] = []
 
-    def attach(self, page: Any) -> None:
-        """Wire request/response/failure listeners to the page."""
+    def _wire_page(self, page: Any) -> None:
+        """Internal: wire listeners to a single page object."""
         def on_request(req):
             try:
                 if _is_ad_url(req.url):
@@ -100,7 +119,27 @@ class AdRenderMonitor:
             page.on("requestfailed", on_request_failed)
             page.on("console", on_console)
         except Exception as e:
-            log.debug("monitor attach failed: %r", e)
+            log.debug("wire_page failed: %r", e)
+
+    def attach(self, page: Any) -> None:
+        """Wire listeners to the given page AND to any new page
+        opened by its context (so popunders / `_blank` ad clicks
+        also get tracked)."""
+        self._wire_page(page)
+        # Popunder tracking — Adsterra/Monetag popunders open new tabs
+        # via `window.open()`. Hook context.on('page') so the monitor
+        # follows them too.
+        try:
+            ctx = getattr(page, "context", None)
+            if ctx is not None:
+                def _on_new_page(newp):
+                    try:
+                        self._wire_page(newp)
+                    except Exception:
+                        pass
+                ctx.on("page", _on_new_page)
+        except Exception as e:
+            log.debug("context popunder hook failed: %r", e)
 
     async def summarize_and_log(self, page: Any) -> dict:
         """Count ad containers on the page, measure how many are
