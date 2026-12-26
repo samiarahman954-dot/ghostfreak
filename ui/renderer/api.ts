@@ -122,6 +122,8 @@ export const api = {
   proxyRoi: () => j<any>('/proxy/roi'),
   // v0.12.57: Adsterra API sync health
   adsterraSync: () => j<any>('/adsterra/sync-status'),
+  // v0.12.89: CTR governor live stats (rolling window + hysteresis)
+  powerStats: () => j<any>('/power/stats'),
 };
 
 // Fire-and-forget: push a UI-side JS error to the backend debug buffer.

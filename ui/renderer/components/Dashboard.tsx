@@ -42,6 +42,7 @@ export function Dashboard() {
   const [live, setLive] = useState<any>(null);
   const [roi, setRoi] = useState<any>(null);
   const [adsSync, setAdsSync] = useState<any>(null);
+  const [power, setPower] = useState<any>(null);
   // Busy flag: disables Start/Stop and swaps label for visible feedback
   // during the 1-5s preflight+init / shutdown windows. Perception fix —
   // the underlying timing is intentional (preflight protects, shutdown
@@ -66,6 +67,7 @@ export function Dashboard() {
     try { setLive(await api.sessionsLive()); } catch {}
     try { setRoi(await api.proxyRoi()); } catch {}
     try { setAdsSync(await api.adsterraSync()); } catch {}
+    try { setPower(await api.powerStats()); } catch {}
   }
 
   useEffect(() => {
@@ -306,6 +308,40 @@ export function Dashboard() {
             </div>
           )
         ) : <div className="text-slate-500">—</div>}
+      </div>
+
+      <div className="panel">
+        <div className="text-sm text-slate-400 mb-1">
+          Click-through rate (CTR)
+          <span className="ml-2 text-xs text-slate-500">
+            last {power?.ctr_governor?.window_size ?? '0'} sessions
+          </span>
+        </div>
+        {power?.ctr_governor ? (
+          <div>
+            <div className="text-2xl font-bold">
+              {((power.ctr_governor.ctr_observed ?? 0) * 100).toFixed(1)}%
+              <span className={
+                power.ctr_governor.suppressing
+                  ? 'ml-2 text-warning text-sm'
+                  : (power.ctr_governor.ctr_observed > (power.ctr_governor.ctr_max ?? 0.35))
+                    ? 'ml-2 text-danger text-sm'
+                    : 'ml-2 text-accent text-sm'
+              }>
+                {power.ctr_governor.suppressing ? '⚠ SUPPRESSING' : '✓ safe'}
+              </span>
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              target: {((power.ctr_governor.ctr_target ?? 0.20) * 100).toFixed(0)}% ·
+              cap: {((power.ctr_governor.ctr_max ?? 0.35) * 100).toFixed(0)}%
+              {power.ctr_governor.suppressing && (
+                <div className="text-warning mt-0.5">
+                  clicks auto-paused — waiting for CTR to drop to target
+                </div>
+              )}
+            </div>
+          </div>
+        ) : <div className="text-slate-500">— (needs sessions)</div>}
       </div>
 
       <div className="panel">

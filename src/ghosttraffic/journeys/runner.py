@@ -21,6 +21,42 @@ from ghosttraffic.obs.traces import TraceRecorder
 log = logging.getLogger(__name__)
 
 
+async def _try_solve_challenge(actor, challenge_type: str, solver):
+    """Dispatch a detected challenge to the configured solver.
+
+    Returns the SolveResult. If the challenge type isn't solvable by
+    any wired provider, returns an ok=False result instead of raising.
+    """
+    url = actor.page.url
+    ua = await actor.page.evaluate("navigator.userAgent")
+    # Attempt to find the challenge site_key — usually in data-sitekey
+    # attr for Turnstile/hCaptcha
+    site_key = ""
+    try:
+        for sel in ("[data-sitekey]", ".cf-turnstile[data-sitekey]",
+                    ".h-captcha[data-sitekey]"):
+            el = await actor.page.query_selector(sel)
+            if el:
+                site_key = await el.get_attribute("data-sitekey") or ""
+                if site_key:
+                    break
+    except Exception:
+        pass
+
+    ch_lower = str(challenge_type).lower()
+    if "turnstile" in ch_lower or "cloudflare" in ch_lower:
+        if site_key:
+            return await solver.solve_turnstile(site_key, url)
+    elif "hcaptcha" in ch_lower:
+        if site_key:
+            return await solver.solve_hcaptcha(site_key, url)
+    elif "akamai" in ch_lower or "sensor_data" in ch_lower:
+        return await solver.solve_akamai_sensor_data(url, ua)
+    from ghosttraffic.behavior.challenge_solver import SolveResult
+    return SolveResult(ok=False,
+                       error=f"no solver for challenge type: {challenge_type}")
+
+
 class JourneyRunner:
     def __init__(self, campaign: Campaign | None = None,
                  trace: TraceRecorder | None = None,
@@ -60,6 +96,19 @@ class JourneyRunner:
                                success=False, completed_steps=[])
         reached_target = False
         camp = self.campaign
+
+        # v0.12.88 — trust warmup: visit Google homepage once before
+        # any entry step, so the session carries real google cookies +
+        # TLS tickets. Enterprise bot filters weight "entry cycle"
+        # signals heavily; a cold-start session with no cookies +
+        # direct navigation is the #1 flagged pattern.
+        import os as _os
+        if _os.environ.get("GT_TRUST_WARMUP", "1") in {"1", "true", "yes"}:
+            try:
+                from ghosttraffic.journeys.trust_warmup import warm_trust
+                await warm_trust(actor)
+            except Exception as e:
+                log.info("trust warmup failed, continuing: %r", e)
 
         for step in plan.steps:
             self._publish_live_step(step.label or step.kind.value)
@@ -105,13 +154,33 @@ class JourneyRunner:
                                     break
                                 ok = False
                         if not ok or block_reason:
-                            # True last resort — direct, no referrer.
-                            ok = await enter_direct(
-                                actor, url=step.payload["target_url"]
+                            # v0.12.91: true last resort WAS direct but
+                            # that produced too many "Direct / Unknown"
+                            # events in SitePulse (chef's CSV showed
+                            # ~33% direct — should be 10-15% organic).
+                            # Short-URL entry sets a bit.ly/cutt.ly/goo.su
+                            # referrer → SitePulse categorizes as
+                            # "Referral", not Direct.
+                            from ghosttraffic.journeys.entries import (
+                                enter_via_short_url,
                             )
-                            if ok:
-                                block_reason = await detect_block(actor.page)
-                                used_method = "direct"
+                            try:
+                                ok = await enter_via_short_url(
+                                    actor, target_url=step.payload["target_url"]
+                                )
+                                if ok:
+                                    block_reason = await detect_block(actor.page)
+                                    used_method = "short_url"
+                            except Exception:
+                                ok = False
+                            if not ok:
+                                # Absolute last-resort — direct
+                                ok = await enter_direct(
+                                    actor, url=step.payload["target_url"]
+                                )
+                                if ok:
+                                    block_reason = await detect_block(actor.page)
+                                    used_method = "direct"
                         step.payload["method_used"] = used_method
 
                     if not ok:
@@ -140,28 +209,66 @@ class JourneyRunner:
 
                 elif step.kind == StepKind.target:
                     if not self._on_target_host(actor, plan):
+                        # v0.12.91: mid-session recovery was using
+                        # enter_direct which inflated "Direct / Unknown"
+                        # events. Use short_url re-entry so the recovery
+                        # visit shows up as "Referral" in analytics.
                         entry_step = self._entry_step(plan)
                         if entry_step is not None:
-                            await enter_direct(
-                                actor,
-                                url=entry_step.payload["target_url"],
-                            )
-                    # v0.12.76 — challenge detection. If we landed on
-                    # Cloudflare/DataDome/hCaptcha instead of the target,
-                    # abort cleanly, flag the proxy as burned, and don't
-                    # waste dwell time or clicks.
+                            try:
+                                from ghosttraffic.journeys.entries import (
+                                    enter_via_short_url,
+                                )
+                                await enter_via_short_url(
+                                    actor,
+                                    target_url=entry_step.payload["target_url"],
+                                )
+                            except Exception:
+                                await enter_direct(
+                                    actor,
+                                    url=entry_step.payload["target_url"],
+                                )
+                    # v0.12.76 — challenge detection.
+                    # v0.12.87 — attempt solve via CapSolver/2captcha
+                    # if configured, else abort + flag proxy burned.
                     from ghosttraffic.behavior.challenge_detect import \
                         detect_challenge
+                    from ghosttraffic.behavior.challenge_solver import \
+                        get_solver
                     challenge = await detect_challenge(actor.page)
                     if challenge:
-                        log.warning(
-                            "challenge detected step=%s challenge=%s url=%s — aborting",
-                            step.kind.value, challenge, actor.page.url[:80])
-                        result.step_failures.append(
-                            {"step": step.kind.value,
-                             "err": f"challenge:{challenge}"})
-                        result.outcome = "challenge_block"
-                        break  # stop running further steps
+                        solver = get_solver()
+                        solved = False
+                        if solver.has_any_provider():
+                            try:
+                                solve_outcome = await _try_solve_challenge(
+                                    actor, challenge, solver)
+                                solved = solve_outcome.ok
+                                if solved:
+                                    log.info(
+                                        "challenge SOLVED via %s cost=$%.4f",
+                                        solve_outcome.provider,
+                                        solve_outcome.cost_usd)
+                                    # Reload to apply the token
+                                    try:
+                                        await actor.page.reload(
+                                            wait_until="domcontentloaded",
+                                            timeout=30_000)
+                                    except Exception:
+                                        pass
+                            except Exception as e:
+                                log.warning("challenge solve threw: %r", e)
+                        if not solved:
+                            log.warning(
+                                "challenge detected step=%s challenge=%s "
+                                "url=%s — aborting (no solver or solve failed)",
+                                step.kind.value, challenge,
+                                actor.page.url[:80])
+                            result.step_failures.append(
+                                {"step": step.kind.value,
+                                 "err": f"challenge:{challenge}"})
+                            result.outcome = "challenge_block"
+                            break
                     # v0.12.68 — natural idle-event emission runs in
                     # parallel with the dwell so the tab's event-type
                     # distribution (visibility/focus/mouseout/key) looks

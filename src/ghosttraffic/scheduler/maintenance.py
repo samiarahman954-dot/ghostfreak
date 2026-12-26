@@ -53,6 +53,22 @@ async def job_guard_sweep() -> None:
             await _ivt_threshold_alert(results)
         except Exception as e:
             log.warning("ivt alert dispatch failed: %r", e)
+        # v0.12.90: feed authoritative Adsterra CTR into the governor
+        # so it suppresses based on what Adsterra actually sees, not
+        # just internal rolling. Volume-weighted across all placements.
+        try:
+            from ghosttraffic.metrics.adsterra import AdsterraClient
+            from ghosttraffic.behavior.ctr_governor import governor
+            snaps = AdsterraClient().today_snapshots()
+            total_imps = sum(int(getattr(s, "impressions", 0) or 0) for s in snaps)
+            total_clicks = sum(int(getattr(s, "clicks", 0) or 0) for s in snaps)
+            if total_imps > 0:
+                adsterra_ctr = total_clicks / total_imps
+                governor().push_adsterra(adsterra_ctr)
+                log.info("ctr_governor: adsterra CTR %.3f (clicks=%d/imps=%d)",
+                         adsterra_ctr, total_clicks, total_imps)
+        except Exception as e:
+            log.debug("ctr_governor adsterra feed failed: %r", e)
     except Exception as e:
         log.exception("cron.guard_sweep failed: %r", e)
 
@@ -424,3 +440,40 @@ async def job_session_archive() -> None:
                  total_deleted, retention_days)
     except Exception as e:
         log.exception("cron.session_archive failed: %r", e)
+
+
+async def job_scrub_blocked_sites() -> None:
+    """One-time migration: strip blocked hosts from existing profiles'
+    preferred_sites JSON. Runs daily for safety; idempotent — no-op
+    once all profiles are clean."""
+    try:
+        from ghosttraffic.journeys.warmup import BLOCKED_HOSTS
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import Profile
+
+        def _host(u: str) -> str:
+            u = u.strip().lower()
+            if u.startswith("http"):
+                try:
+                    from urllib.parse import urlparse
+                    return urlparse(u).netloc
+                except Exception:
+                    return u
+            return u
+
+        blocked_lower = {h.lower() for h in BLOCKED_HOSTS}
+        cleaned = 0
+        with db_session() as s:
+            profs = s.query(Profile).all()
+            for p in profs:
+                sites = list(p.preferred_sites or [])
+                keep = [u for u in sites if _host(u) not in blocked_lower]
+                if len(keep) != len(sites):
+                    p.preferred_sites = keep
+                    cleaned += 1
+            if cleaned:
+                s.commit()
+        if cleaned:
+            log.info("cron.scrub_blocked_sites: cleaned %d profiles", cleaned)
+    except Exception as e:
+        log.exception("cron.scrub_blocked_sites failed: %r", e)

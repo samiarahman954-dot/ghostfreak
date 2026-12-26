@@ -142,12 +142,19 @@ class ProfileGenerator:
             )
         self._rng.shuffle(keywords)
 
+        # v0.12.86: removed tier-1 bot-detection sites from the pool.
+        # etsy, amazon, ebay, pinterest, quora, reddit, linkedin, imdb
+        # use Akamai Bot Manager / own enterprise detection — they
+        # block our warmup visits and waste the proxy IP. Replaced
+        # with low-detection news/content sites.
         site_pool = [
-            "youtube.com", "reddit.com", "wikipedia.org", "amazon.com",
-            "ebay.com", "pinterest.com", "linkedin.com", "stackoverflow.com",
-            "github.com", "medium.com", "cnn.com", "bbc.com", "nytimes.com",
-            "theguardian.com", "espn.com", "imdb.com", "etsy.com",
-            "quora.com", "weather.com", "yelp.com",
+            "wikipedia.org", "en.wikipedia.org", "bbc.com",
+            "theguardian.com", "cnn.com", "nytimes.com",
+            "weather.com", "medium.com", "github.com",
+            "news.ycombinator.com", "stackoverflow.com",
+            "youtube.com",  # Google-owned; tolerates residential well
+            "duckduckgo.com", "wired.com", "arstechnica.com",
+            "techcrunch.com", "theverge.com", "engadget.com",
         ]
         preferred_sites = self._rng.sample(site_pool, k=self._rng.randint(6, 12))
 

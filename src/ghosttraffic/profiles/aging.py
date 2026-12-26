@@ -27,16 +27,20 @@ log = logging.getLogger(__name__)
 # Pools by interest tag — real-feeling site lists per vertical. Keep
 # small, high-trust. Selected so mixing across profiles looks like
 # different real people with different interests.
+# v0.12.86: removed sites that block residential-proxy automation
+# on sight (amazon, ebay, etsy, imdb, reddit, pinterest, linkedin,
+# quora). Replaced shopping/entertainment/social with low-detection
+# alternatives from the same categories.
 _INTEREST_SITES: dict[str, list[str]] = {
     "tech":          ["news.ycombinator.com", "arstechnica.com",
                       "theverge.com", "techcrunch.com"],
     "finance":       ["bloomberg.com", "cnbc.com", "investopedia.com",
                       "reuters.com/markets"],
-    "shopping":      ["amazon.com", "ebay.com", "etsy.com"],
-    "entertainment": ["youtube.com", "spotify.com", "imdb.com"],
-    "sports":        ["espn.com", "bbc.com/sport"],
-    "news":          ["cnn.com", "bbc.com", "reuters.com"],
-    "social":        ["reddit.com", "twitter.com", "facebook.com"],
+    "shopping":      ["target.com", "walmart.com", "costco.com"],
+    "entertainment": ["youtube.com", "rottentomatoes.com", "metacritic.com"],
+    "sports":        ["bbc.com/sport", "skysports.com"],
+    "news":          ["cnn.com", "bbc.com", "reuters.com", "nytimes.com"],
+    "social":        ["medium.com"],  # was reddit/twitter/facebook — all block
     "weather":       ["weather.com", "accuweather.com"],
 }
 

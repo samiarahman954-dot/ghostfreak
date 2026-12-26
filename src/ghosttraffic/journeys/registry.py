@@ -58,17 +58,19 @@ SOURCES: dict[str, SourceSpec] = {
     "quora":            SourceSpec("quora",            2.0, trust_tier="C"),
     "medium":           SourceSpec("medium",           1.5, trust_tier="C"),
     "news_aggregator":  SourceSpec("news_aggregator",  3.0, trust_tier="C"),
-    # D-tier: utility
-    "short_url":        SourceSpec("short_url",        3.5, trust_tier="D"),
+    # D-tier: utility — bookmark / short_url bumped up so they
+    # dominate the "no referrer / direct-looking" slot in sitepulse.
+    # Real users mostly RE-visit via bookmark, not type URL.
+    "short_url":        SourceSpec("short_url",        5.0, trust_tier="D"),
     "push":             SourceSpec("push",             2.0, trust_tier="D"),
-    "bookmark":         SourceSpec("bookmark",         1.5, trust_tier="D"),
-    # F-tier: raw direct — kept small on purpose
-    # Dropped from 4.0 to 1.0 — direct-entry traffic has NO referrer
-    # which flags sessions as "Direct / Unknown" in analytics. Low
-    # organic / high direct ratio is a bot signature. Random retry
-    # pool in runner.py already uses other sources as fallback, so
-    # direct is only picked as a true last resort.
-    "direct":           SourceSpec("direct",           1.0, trust_tier="F"),
+    "bookmark":         SourceSpec("bookmark",         3.5, trust_tier="D"),
+    # F-tier: raw direct — dropped from 1.0 to 0.3 in v0.12.91.
+    # Chef's CSV showed ~33% direct traffic (should be ~10-15% real
+    # organic max). Direct is a bot signature when over-represented
+    # because real users type URLs rarely. Keep 0.3 so it's still in
+    # the mix (some direct IS realistic) but it's now a background
+    # trickle instead of a visible cluster.
+    "direct":           SourceSpec("direct",           0.3, trust_tier="F"),
     # legacy "social" bucket (dispatches to a social sub-source)
     "social":           SourceSpec("social",           0.0, trust_tier="A"),
 }

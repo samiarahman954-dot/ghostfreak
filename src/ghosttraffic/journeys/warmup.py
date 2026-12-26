@@ -9,17 +9,52 @@ from ghosttraffic.behavior.actor import Actor
 log = logging.getLogger(__name__)
 
 
+# v0.12.86: pruned to low-detection sites only. Removed reddit,
+# imdb, quora, pinterest, espn — all use Akamai Bot Manager or
+# own enterprise detection and routinely block our warmup visits,
+# burning the proxy IP for the real campaign.
 DECOY_SITES = (
     "https://www.wikipedia.org/",
-    "https://www.bbc.com/",
-    "https://www.reddit.com/",
-    "https://www.theguardian.com/",
-    "https://www.espn.com/",
-    "https://www.imdb.com/",
-    "https://www.quora.com/",
-    "https://www.pinterest.com/",
     "https://en.wikipedia.org/wiki/Special:Random",
+    "https://www.bbc.com/",
+    "https://www.theguardian.com/",
+    "https://www.cnn.com/",
+    "https://www.nytimes.com/",
+    "https://www.weather.com/",
+    "https://news.ycombinator.com/",
+    "https://www.theverge.com/",
+    "https://arstechnica.com/",
+    "https://techcrunch.com/",
+    "https://www.wired.com/",
 )
+
+# Sites that block Playwright/residential-proxy traffic on sight.
+# Never visit these from a warmup — they waste the proxy IP.
+BLOCKED_HOSTS = {
+    "etsy.com", "www.etsy.com",
+    "amazon.com", "www.amazon.com", "amzn.to",
+    "ebay.com", "www.ebay.com",
+    "pinterest.com", "www.pinterest.com",
+    "quora.com", "www.quora.com",
+    "reddit.com", "www.reddit.com",
+    "linkedin.com", "www.linkedin.com",
+    "imdb.com", "www.imdb.com",
+    "booking.com", "www.booking.com",
+    "ticketmaster.com", "www.ticketmaster.com",
+    "cloudflare.com", "www.cloudflare.com",
+    "stubhub.com", "www.stubhub.com",
+}
+
+
+def _is_blocked(url: str) -> bool:
+    try:
+        from urllib.parse import urlparse
+        host = urlparse(url).netloc.lower()
+        if host.startswith("www."):
+            host = host
+        return host in BLOCKED_HOSTS
+    except Exception:
+        return False
 
 
 def _direct_mode() -> bool:
@@ -46,6 +81,12 @@ async def browse_decoys(actor: Actor, *, n: int,
         pool = list(actor.profile.preferred_sites) or []
         pool = [u if u.startswith("http") else f"https://{u}/" for u in pool]
         pool.extend(DECOY_SITES)
+        # v0.12.86: drop any URL on the blocked-host list so one old
+        # profile with etsy.com in preferred_sites doesn't burn a
+        # proxy IP on first warmup.
+        pool = [u for u in pool if not _is_blocked(u)]
+        if not pool:
+            pool = list(DECOY_SITES)  # always have fallback
         urls = rng.sample(pool, k=min(n, len(pool)))
 
     # Dwell time per decoy site. Mode-aware via quality_mode:

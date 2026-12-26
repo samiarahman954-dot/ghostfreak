@@ -62,10 +62,42 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
     devices = list(campaign.device_allowlist) if campaign.device_allowlist \
               else ["mobile", "desktop"]
 
-    per_geo = {g: target_sessions // len(geos) for g in geos}
-    rem = target_sessions - sum(per_geo.values())
-    for g in geos[:rem]:
-        per_geo[g] += 1
+    # v0.12.89 — weighted country distribution instead of flat split.
+    # Chef's CSV showed 15 sessions perfectly balanced US:3 GB:3 CA:3
+    # AU:4 DE:2 — too flat to look organic. Real publisher traffic
+    # concentrates ~60-80% in primary country with long-tail others.
+    #
+    # GT_COUNTRY_WEIGHTS env: "US:70,GB:15,CA:10,AU:5"
+    # Falls back to equal split when env unset.
+    import os as _os
+    weight_env = _os.environ.get("GT_COUNTRY_WEIGHTS", "").strip()
+    weights: dict[str, float] = {}
+    if weight_env:
+        for pair in weight_env.split(","):
+            if ":" in pair:
+                cc, w = pair.split(":", 1)
+                try:
+                    weights[cc.strip().upper()] = float(w.strip())
+                except ValueError:
+                    pass
+    # Only use weights if ALL geo-allowlist countries have a weight,
+    # else fall back to flat (avoid silent drops)
+    if weights and all(g in weights for g in geos):
+        total_w = sum(weights[g] for g in geos)
+        per_geo = {g: int(round(target_sessions * weights[g] / total_w))
+                   for g in geos}
+        # Adjust for rounding drift
+        actual = sum(per_geo.values())
+        delta = target_sessions - actual
+        if delta != 0:
+            # Give/take from the highest-weight country
+            heaviest = max(geos, key=lambda g: weights[g])
+            per_geo[heaviest] = max(0, per_geo[heaviest] + delta)
+    else:
+        per_geo = {g: target_sessions // len(geos) for g in geos}
+        rem = target_sessions - sum(per_geo.values())
+        for g in geos[:rem]:
+            per_geo[g] += 1
 
     jobs: list[dict] = []
     for geo, n in per_geo.items():

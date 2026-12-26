@@ -128,6 +128,14 @@ def build_plan(campaign: Campaign, profile: Profile,
         persona.smartlink_click_prob,
     ) if persona.smartlink_click_prob < campaign.smartlink_click_probability \
       else persona.smartlink_click_prob
+
+    # v0.12.89 — CTR governor can suppress clicks when rolling CTR
+    # exceeds configured cap. Last-line defense against publisher
+    # ML flags for anomalous click rates.
+    from ghosttraffic.behavior.ctr_governor import governor as _gov
+    if _gov().should_suppress_click():
+        click_p = 0.0
+
     if rng.random() < click_p:
         steps.append(Step(kind=StepKind.smartlink, label="smartlink_click",
                           payload={"selector": campaign.smartlink_selector,

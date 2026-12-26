@@ -363,6 +363,14 @@ class Worker:
                 )
                 prom.inc("gt_sessions_total",
                           {"outcome": "ok" if result.success else "fail"})
+                # v0.12.89 — record CTR outcome so the governor can
+                # throttle future click probabilities if the rolling
+                # window exceeds configured cap (default 35%).
+                try:
+                    from ghosttraffic.behavior.ctr_governor import governor
+                    governor().record(bool(result.smartlink_clicks))
+                except Exception:
+                    pass
                 # v0.12.66 — lifecycle end marker. Pairs with session.start
                 # above so Debug tab shows start→end for every run.
                 _act("session.end",

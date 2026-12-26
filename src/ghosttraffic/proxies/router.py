@@ -117,6 +117,28 @@ class ProxyRouter:
                 "ok": "1" if canary.ok else "0",
             })
 
+            # v0.12.88 — reputation second-pass: even if canary says ok
+            # (geo matches), reject if ASN/ISP looks like a datacenter
+            # or cloud-hosting network. Those are tier-1 bot blocks
+            # on sight at Akamai/DataDome.
+            if canary.ok:
+                from ghosttraffic.proxies.reputation import is_datacenter_asn
+                if is_datacenter_asn(getattr(canary, "asn", None),
+                                     getattr(canary, "isp", None)):
+                    canary.ok = False
+                    canary.issues = list(canary.issues) + [
+                        f"datacenter ASN/ISP flagged: "
+                        f"asn={getattr(canary, 'asn', None)} "
+                        f"isp={getattr(canary, 'isp', None)}"
+                    ]
+                    log.warning(
+                        "reputation reject provider=%s country=%s asn=%s "
+                        "isp=%s — would trigger tier-1 bot blocks",
+                        provider.name, country,
+                        getattr(canary, "asn", None),
+                        getattr(canary, "isp", None),
+                    )
+
             if not canary.ok:
                 tried.append(f"{provider.name}:canary_fail:{canary.issues}")
                 log.warning("canary fail provider=%s country=%s issues=%s",
