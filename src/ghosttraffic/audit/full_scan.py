@@ -66,7 +66,7 @@ async def _run_stealth_layer_check() -> CheckResult:
             "matchMedia": "matchMedia" in js,
             "mediaCapabilities": "mediaCapabilities" in js,
             "serviceWorker": "serviceWorker" in js,
-            "mouse_tremor": "tremor" in js.lower(),
+            "screen_dims": "screen" in js.lower(),
             "clock_skew": "_gtClockOffsetMs" in js,
         }
         missing = [k for k, v in layers.items() if not v]
@@ -90,27 +90,32 @@ def _run_proxy_canary_check(country: str = "US") -> CheckResult:
     try:
         from ghosttraffic.proxies.router import ProxyRouter
         from ghosttraffic.proxies.canary import verify
-        router = ProxyRouter()
-        if not getattr(router, "providers", None):
+        try:
+            router = ProxyRouter.default()
+        except RuntimeError as re:
             return CheckResult("proxy_canary", "fail",
-                               "No proxy providers configured",
+                               f"No providers: {re}",
                                hint="Settings → set SmartProxy user+pass",
                                elapsed_ms=int((time.monotonic()-t0)*1000))
-        lease = router.acquire(country=country)
+        lease = router.acquire(
+            profile_id="audit-canary",
+            country=country,
+        )
         try:
-            verdict = verify(lease.url, country=country)
+            verdict = verify(lease.endpoint, expected_country=country)
             elapsed = int((time.monotonic() - t0) * 1000)
             if verdict.ok:
+                city = verdict.city or "?"
                 return CheckResult("proxy_canary", "pass",
-                                   f"{verdict.verified_country}:{verdict.verified_city} "
-                                   f"({verdict.provider})",
+                                   f"{verdict.country}:{city} "
+                                   f"ip={verdict.ip} asn={verdict.asn or '?'}",
                                    elapsed_ms=elapsed)
             return CheckResult("proxy_canary", "fail",
-                               f"Mismatch: {str(verdict.issues)[:80]}",
+                               f"Mismatch: {str(verdict.issues)[:120]}",
                                hint="SmartProxy plan or auth issue",
                                elapsed_ms=elapsed)
         finally:
-            try: router.release(lease)
+            try: router.release(lease, success=bool(verdict.ok))
             except Exception: pass
     except Exception as e:
         return CheckResult("proxy_canary", "warn",
@@ -216,7 +221,7 @@ def _run_profile_diversity_check() -> CheckResult:
         from ghosttraffic.db.models import Profile
         with SessionLocal() as s:
             countries = s.scalar(
-                select(func.count(func.distinct(Profile.country)))
+                select(func.count(func.distinct(Profile.geo_country)))
                 .select_from(Profile)) or 0
             devices = s.scalar(
                 select(func.count(func.distinct(Profile.device_type)))

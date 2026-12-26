@@ -298,11 +298,11 @@ async def job_leak_guard() -> None:
                      if c.get("status") == "fail"]
             fail_names = ", ".join(c.get("name", "?") for c in fails)
             try:
-                await alert_sink().emit(
-                    kind="leak_guard",
-                    scope="ghosttraffic",
-                    message=f"Leak Guard scan FAILED — checks: {fail_names}. "
-                            f"Open Flow tab and run Full Leak Guard for detail.",
+                await alert_sink.emit(
+                    "leak_guard",
+                    "ghosttraffic",
+                    f"Leak Guard scan FAILED — checks: {fail_names}. "
+                    f"Open Flow tab and run Full Leak Guard for detail.",
                 )
             except Exception as ae:
                 log.warning("alert dispatch failed: %r", ae)
