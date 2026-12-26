@@ -1,30 +1,56 @@
 from __future__ import annotations
 
+import logging
 import random
 
 from ghosttraffic.behavior.actor import Actor
+from ghosttraffic.journeys.entries._base import (
+    safe_goto, dismiss_consent_loop, click_rank_or_match,
+)
 from ghosttraffic.behavior.timing import micro_pause_ms
-from ghosttraffic.journeys.entries._base import click_first_matching_link, dismiss_consent
+
+log = logging.getLogger(__name__)
 
 
 async def enter_via_yahoo(actor: Actor, *, keyword: str,
                            target_hostname: str,
+                           find_by_hostname: bool = True,
                            rng: random.Random | None = None,
                            **_: object) -> bool:
     rng = rng or random.Random()
-    cc = actor.profile.geo_country.lower()
-    host = {"jp": "yahoo.co.jp", "de": "de.yahoo.com", "fr": "fr.yahoo.com",
-            "uk": "uk.yahoo.com", "gb": "uk.yahoo.com"}.get(cc, "www.yahoo.com")
-    await actor.page.goto(f"https://{host}/", wait_until="domcontentloaded",
-                           timeout=45_000)
-    await dismiss_consent(actor.page)
-    if not await actor.type_into('input[name="p"], input#ybar-sbq', keyword):
+    ok = await safe_goto(actor.page, "https://search.yahoo.com/",
+                          timeout_ms=75_000)
+    if not ok:
+        log.info("yahoo: safe_goto failed")
         return False
-    await actor.page.wait_for_timeout(micro_pause_ms(rng) + rng.randint(150, 600))
+
+    # Yahoo shows Oath consent in EU + sometimes US
+    await dismiss_consent_loop(actor.page, rng)
+
+    typed = await actor.type_into('input[name="p"], input#yschsp',
+                                   keyword, timeout_ms=10_000)
+    if not typed:
+        await dismiss_consent_loop(actor.page, rng)
+        typed = await actor.type_into('input[name="p"], input#yschsp',
+                                       keyword, timeout_ms=8_000)
+    if not typed:
+        log.info("yahoo: search box not found")
+        return False
+
+    await actor.page.wait_for_timeout(micro_pause_ms(rng))
     await actor.page.keyboard.press("Enter")
-    await actor.page.wait_for_load_state("domcontentloaded", timeout=30_000)
-    await actor.page.wait_for_timeout(rng.randint(1400, 3200))
-    await actor.scroll(rng.uniform(200, 500))
-    return await click_first_matching_link(
-        actor.page, "h3.title a, a.ac-algo", target_hostname, rng,
+    try:
+        await actor.page.wait_for_load_state("domcontentloaded", timeout=30_000)
+    except Exception:
+        pass
+    await actor.page.wait_for_timeout(rng.uniform(1200, 3000))
+    await actor.scroll(rng.uniform(100, 400))
+    await actor.page.wait_for_timeout(rng.uniform(800, 2000))
+
+    return await click_rank_or_match(
+        actor.page,
+        'h3.title a, div.compTitle a, a.d-ib[href*="//r.search.yahoo.com"]',
+        target_hostname, rng,
+        skip_hosts=("yahoo.com",),
+        skip_patterns=("/r.search.yahoo.com/",),  # Yahoo wraps results — skip wrapper, real href is on inner
     )

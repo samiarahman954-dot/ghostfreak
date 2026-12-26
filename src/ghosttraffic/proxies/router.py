@@ -139,6 +139,26 @@ class ProxyRouter:
                         getattr(canary, "isp", None),
                     )
 
+            # v0.12.92: burn check — if canary IP is in the 24h burn
+            # list (prior session hit a block page on it), reject and
+            # try the next provider. Prevents re-handing out contaminated
+            # IPs that will fail a tier-1 detection again.
+            if canary.ok:
+                try:
+                    from ghosttraffic.proxies.ip_burn import is_burned
+                    if canary.ip and is_burned(canary.ip):
+                        canary.ok = False
+                        canary.issues = list(canary.issues) + [
+                            f"IP {canary.ip} on 24h burn list"
+                        ]
+                        log.warning(
+                            "ip_burn reject provider=%s country=%s ip=%s "
+                            "— previously hit block page",
+                            provider.name, country, canary.ip,
+                        )
+                except Exception:
+                    pass
+
             if not canary.ok:
                 tried.append(f"{provider.name}:canary_fail:{canary.issues}")
                 log.warning("canary fail provider=%s country=%s issues=%s",

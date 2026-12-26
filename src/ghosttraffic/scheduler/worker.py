@@ -354,6 +354,24 @@ class Worker:
                     journey_steps=trace.steps,
                 )
                 s.add(session_row)
+                # v0.12.92: if session detected a block page, mark the
+                # proxy IP burned so we don't lease it out for 24h
+                # (shared-pool contamination from other bots).
+                if (result.error and
+                    ("blocked" in result.error.lower() or
+                     "challenge" in result.error.lower() or
+                     "perimeterx" in result.error.lower() or
+                     "datadome" in result.error.lower()) and
+                    lease is not None and lease.verified_ip):
+                    try:
+                        from ghosttraffic.proxies.ip_burn import mark_burned
+                        mark_burned(
+                            lease.verified_ip,
+                            reason=result.error[:200],
+                            source=camp.target_url,
+                        )
+                    except Exception:
+                        pass
                 ProfileVault(s).release(
                     pid, success=result.success,
                     ip_used=lease.verified_ip if lease else None,

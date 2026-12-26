@@ -75,6 +75,19 @@ class BrowserController:
                     ctx, mode=self.resource_block_mode,
                 )
             page: Page = await ctx.new_page()
+            # v0.12.95: pre-seed cursor position inside viewport before any
+            # navigation. Real users always have a cursor somewhere BEFORE
+            # a page loads; a clean cursor-at-0,0 state + instant action is
+            # a known PerimeterX/DataDome heuristic for synthetic traffic.
+            try:
+                import random as _r
+                _rng = _r.Random()
+                vp = page.viewport_size or {"width": 1280, "height": 800}
+                cx = vp["width"] * _rng.uniform(0.2, 0.8)
+                cy = vp["height"] * _rng.uniform(0.2, 0.8)
+                await page.mouse.move(cx, cy, steps=_rng.randint(6, 14))
+            except Exception:
+                pass
             try:
                 yield BrowserSession(page=page, context=ctx,
                                       profile=profile, lease=lease)

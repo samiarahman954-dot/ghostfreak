@@ -31,6 +31,7 @@ DECOY_SITES = (
 # Sites that block Playwright/residential-proxy traffic on sight.
 # Never visit these from a warmup — they waste the proxy IP.
 BLOCKED_HOSTS = {
+    # v86 originals — Akamai/Cloudflare high-barrier
     "etsy.com", "www.etsy.com",
     "amazon.com", "www.amazon.com", "amzn.to",
     "ebay.com", "www.ebay.com",
@@ -43,6 +44,40 @@ BLOCKED_HOSTS = {
     "ticketmaster.com", "www.ticketmaster.com",
     "cloudflare.com", "www.cloudflare.com",
     "stubhub.com", "www.stubhub.com",
+    # v92 additions — PerimeterX / HUMAN Security protected
+    "yelp.com", "www.yelp.com", "m.yelp.com",
+    "zillow.com", "www.zillow.com",
+    "realtor.com", "www.realtor.com",
+    "redfin.com", "www.redfin.com",
+    "expedia.com", "www.expedia.com",
+    "hotels.com", "www.hotels.com",
+    "kayak.com", "www.kayak.com",
+    "airbnb.com", "www.airbnb.com",
+    "vrbo.com", "www.vrbo.com",
+    "indeed.com", "www.indeed.com",
+    "glassdoor.com", "www.glassdoor.com",
+    "ziprecruiter.com", "www.ziprecruiter.com",
+    "monster.com", "www.monster.com",
+    "angi.com", "www.angi.com",
+    "crunchbase.com", "www.crunchbase.com",
+    "target.com", "www.target.com",
+    "costco.com", "www.costco.com",
+    "walmart.com", "www.walmart.com",
+    "bestbuy.com", "www.bestbuy.com",
+    "homedepot.com", "www.homedepot.com",
+    "lowes.com", "www.lowes.com",
+    "poshmark.com", "www.poshmark.com",
+    "vinted.com", "www.vinted.com",
+    "mercari.com", "www.mercari.com",
+    "shein.com", "www.shein.com",
+    "temu.com", "www.temu.com",
+    # DataDome-protected
+    "allocine.fr", "www.allocine.fr",
+    "leboncoin.fr", "www.leboncoin.fr",
+    "doordash.com", "www.doordash.com",
+    "ubereats.com", "www.ubereats.com",
+    "grubhub.com", "www.grubhub.com",
+    "opentable.com", "www.opentable.com",
 }
 
 
@@ -112,4 +147,26 @@ async def browse_decoys(actor: Actor, *, n: int,
         except Exception as e:
             log.info("warmup: dwell interrupted on %s (%s)", url, e)
         done += 1
+
+    # v0.12.96: settle before returning so the NEXT step (entry:tiktok
+    # etc) doesn't fire page.goto() while the last decoy site still has
+    # pending redirects/subresources in flight. Chef saw this exact race:
+    #   "Navigation to lemoratex.com interrupted by navigation to weather.com"
+    # That was weather.com's trailing redirect clobbering the entry goto.
+    if done:
+        try:
+            await actor.page.wait_for_load_state("domcontentloaded",
+                                                  timeout=5_000)
+        except Exception:
+            pass
+        try:
+            await actor.page.wait_for_timeout(500)
+        except Exception:
+            pass
+        # Belt-and-braces: pull the page to about:blank so no pending
+        # redirect from the decoy site can race the next step's goto.
+        try:
+            await actor.page.evaluate("() => { window.stop(); }")
+        except Exception:
+            pass
     return done

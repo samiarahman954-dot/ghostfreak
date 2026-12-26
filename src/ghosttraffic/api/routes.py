@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.91"}
+    return {"ok": True, "version": "0.12.96"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -586,7 +586,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.91",
+        "version": "0.12.96",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -754,7 +754,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.91",
+        "version": "0.12.96",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
@@ -802,3 +802,22 @@ def adsterra_sync_status() -> dict:
     chef can tell whether revenue numbers are fresh, stale or broken."""
     from ghosttraffic.metrics.adsterra import sync_status
     return sync_status.snapshot()
+
+
+@router.get("/proxy/burned-ips")
+@_safe
+def proxy_burned_ips(limit: int = 500) -> dict:
+    """v0.12.92 — IPs rejected for 24h because a prior session hit
+    a block page on them (Yelp / PerimeterX / DataDome etc). Shows
+    chef which proxy IPs the pool contaminated and why."""
+    from ghosttraffic.proxies.ip_burn import snapshot, burned_count
+    return {"items": snapshot(limit=limit), "total": burned_count()}
+
+
+@router.post("/proxy/burned-ips/clear")
+@_safe
+def proxy_burned_ips_clear() -> dict:
+    """Manually clear the IP burn list. Use after rotating SmartProxy
+    region or when chef knows the pool was refreshed."""
+    from ghosttraffic.proxies.ip_burn import clear
+    return {"ok": True, "cleared": clear()}

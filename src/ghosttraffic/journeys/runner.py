@@ -228,6 +228,17 @@ class JourneyRunner:
                                     actor,
                                     url=entry_step.payload["target_url"],
                                 )
+
+                    # v0.12.95: human arrival pause — PerimeterX /
+                    # DataDome / Akamai BMP all flag sessions whose
+                    # first interaction fires < 500ms after page load.
+                    # 1.5-4s natural orientation gap defeats that heuristic.
+                    try:
+                        from ghosttraffic.behavior.human_pacing import \
+                            human_arrival
+                        await human_arrival(actor, self._rng)
+                    except Exception:
+                        pass
                     # v0.12.76 — challenge detection.
                     # v0.12.87 — attempt solve via CapSolver/2captcha
                     # if configured, else abort + flag proxy burned.
@@ -421,6 +432,30 @@ class JourneyRunner:
             except Exception as e:
                 log.warning("step failed step=%s err=%r", step.label, e)
                 result.error = f"{step.label}: {e!r}"
+                # v0.12.92: publish DIRECTLY to debug sink so chef sees
+                # the step failure in Debug tab without depending on the
+                # root-logger → DebugLogHandler chain (which can drop
+                # records when a per-session logging context overrides
+                # propagation).
+                try:
+                    import traceback as _tb
+                    from ghosttraffic.obs import debug as _dbg
+                    _dbg.record(
+                        source="runner",
+                        level="error",
+                        kind=type(e).__name__,
+                        message=f"step failed step={step.label} err={e!r}",
+                        detail={
+                            "step": step.label,
+                            "step_kind": getattr(step.kind, "value", str(step.kind)),
+                            "method": step.payload.get("method"),
+                            "target_url": step.payload.get("target_url"),
+                            "session": str(getattr(self, "session_id", ""))[:12],
+                        },
+                        stack="".join(_tb.format_exception(type(e), e, e.__traceback__)),
+                    )
+                except Exception:
+                    pass
                 if self.trace:
                     await self.trace.capture_failure(actor.page, step.label, e)
                 return result

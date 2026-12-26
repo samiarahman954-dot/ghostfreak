@@ -26,6 +26,8 @@ async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
          function's own scroll / click will wait for selectors as needed.
       3. Otherwise retry once with wait_until="commit" which only waits
          for the first byte, then give the page a brief settle window.
+      4. v0.12.92: "Navigation interrupted by another navigation" = a
+         prior load is still pending. Wait for it to settle, then retry.
     Returns True on success, False if both attempts failed. Entry
     functions should treat False as "pick another entry source"."""
     import asyncio as _aio
@@ -44,6 +46,20 @@ async def safe_goto(page: Page, url: str, *, timeout_ms: int = 75_000,
                 return True
         except Exception:
             pass
+    except Exception as e:
+        # v0.12.92: wait for pending nav to settle, then retry.
+        if "interrupted by another navigation" in str(e):
+            try:
+                await page.wait_for_load_state("domcontentloaded",
+                                                timeout=10_000)
+            except Exception:
+                pass
+            await _aio.sleep(0.5)
+            try:
+                await page.goto(url, **kwargs)
+                return True
+            except Exception:
+                pass
     # One retry with the loosest wait so SmartProxy's slow handshake
     # doesn't kill the whole session.
     try:
@@ -133,3 +149,95 @@ async def click_first_matching_link(page: Page, selector: str,
         return True
     except Exception:
         return False
+
+
+async def click_rank_or_match(page: Page, selector: str,
+                               target_hostname: str,
+                               rng: random.Random,
+                               max_scan: int = 30,
+                               skip_hosts: tuple[str, ...] = (),
+                               skip_patterns: tuple[str, ...] = ()) -> bool:
+    """v0.12.93: Preferred SERP click logic — the same shape every search
+    engine entry needs. Scan links, filter out search-engine-internal
+    URLs, prefer target_hostname matches, otherwise fall back to a
+    realistic click rank (0-8). Logs failures so the Debug tab shows
+    *why* a search didn't produce a target click."""
+    try:
+        links = await page.query_selector_all(selector)
+    except Exception:
+        return False
+
+    valid: list = []
+    matched_idx: int | None = None
+    for link in links[:max_scan]:
+        try:
+            href = await link.get_attribute("href")
+            if not href or not href.startswith("http"):
+                continue
+            host = urlparse(href).hostname or ""
+            if any(h in host for h in skip_hosts):
+                continue
+            if any(p in href for p in skip_patterns):
+                continue
+            valid.append(link)
+            if target_hostname and target_hostname in host and matched_idx is None:
+                matched_idx = len(valid) - 1
+        except Exception:
+            continue
+
+    if not valid:
+        return False
+
+    idx = matched_idx if matched_idx is not None \
+          else min(sample_click_rank(rng), len(valid) - 1)
+    link = valid[idx]
+    try:
+        box = await link.bounding_box()
+        if box:
+            # page.mouse — SERP has no Actor dependency in this helper
+            try:
+                await page.mouse.move(
+                    box["x"] + box["width"] / 2,
+                    box["y"] + box["height"] / 2,
+                )
+            except Exception:
+                pass
+        await page.wait_for_timeout(rng.randint(250, 700))
+        await link.click()
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=30_000)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+async def dismiss_consent_loop(page: Page, rng: random.Random,
+                                attempts: int = 3) -> bool:
+    """v0.12.93: Loop-based consent dismissal — handles multi-layer
+    consent walls (overlay → reload → iframe)."""
+    texts = [
+        "Accept all", "Accept", "I agree", "Agree",
+        "Alle akzeptieren", "Tout accepter", "Aceptar todo",
+        "Accetta tutto", "Reject all", "すべて同意する",
+        "同意", "모두 동의", "Принять все",
+    ]
+    hit = False
+    for _ in range(attempts):
+        clicked = False
+        for text in texts:
+            try:
+                btn = await page.query_selector(f'button:has-text("{text}")')
+                if btn and await btn.is_visible():
+                    await page.wait_for_timeout(rng.randint(200, 600))
+                    await btn.click(timeout=4_000)
+                    await page.wait_for_timeout(1_200)
+                    hit = True
+                    clicked = True
+                    break
+            except Exception:
+                continue
+        if not clicked:
+            break
+    return hit

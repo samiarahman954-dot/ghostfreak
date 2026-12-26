@@ -84,6 +84,7 @@ async def warm_trust(actor, *, rng: random.Random | None = None) -> bool:
         pass
 
     # Verify at least one cookie got stored for google.*
+    ok_result = False
     try:
         ctx = actor.page.context
         cookies = await ctx.cookies(url)
@@ -91,7 +92,23 @@ async def warm_trust(actor, *, rng: random.Random | None = None) -> bool:
                                  for c in cookies)
         if has_google_cookie:
             log.info("trust_warmup: ok (%d google cookies)", len(cookies))
-            return True
+            ok_result = True
     except Exception:
         pass
-    return False
+
+    # v0.12.92: wait for any pending navigation to settle BEFORE
+    # returning. Without this, the entry step's page.goto() can
+    # race with trust_warmup's trailing redirects and Playwright
+    # raises "Navigation to <target> is interrupted by another
+    # navigation." (seen in chef's CSV as entry:tiktok failures).
+    try:
+        await actor.page.wait_for_load_state("domcontentloaded",
+                                              timeout=5_000)
+    except Exception:
+        pass
+    # Brief settle so any late redirect from consent-click finishes
+    try:
+        await actor.page.wait_for_timeout(400)
+    except Exception:
+        pass
+    return ok_result

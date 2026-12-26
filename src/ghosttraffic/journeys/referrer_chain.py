@@ -40,12 +40,16 @@ def build_chain(depth: int, rng: random.Random | None = None) -> list[Hop]:
 async def walk_chain(actor, hops: list[Hop],
                      rng: random.Random | None = None) -> None:
     """Visit each hop in order. Failures on any single hop are swallowed —
-    the chain is cosmetic, the target visit is what matters."""
+    the chain is cosmetic, the target visit is what matters.
+    v0.12.96: settle after loop so the entry step's goto doesn't race
+    with trailing redirects from the last hop."""
     rng = rng or random.Random()
+    walked = False
     for h in hops:
         try:
             await actor.page.goto(h.url, wait_until="domcontentloaded",
                                    timeout=30_000)
+            walked = True
             await actor.page.wait_for_timeout(rng.randint(*h.dwell_ms))
             # Light scroll to make the hop look read, not bot-flashed
             try:
@@ -54,3 +58,17 @@ async def walk_chain(actor, hops: list[Hop],
                 pass
         except Exception:
             continue
+    if walked:
+        try:
+            await actor.page.wait_for_load_state("domcontentloaded",
+                                                  timeout=5_000)
+        except Exception:
+            pass
+        try:
+            await actor.page.wait_for_timeout(400)
+        except Exception:
+            pass
+        try:
+            await actor.page.evaluate("() => { window.stop(); }")
+        except Exception:
+            pass
