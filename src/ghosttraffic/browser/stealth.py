@@ -713,6 +713,194 @@ _STEALTH_TEMPLATE = r"""
     };
   })();
 
+  // ================ v0.12.77 — CLOCK SKEW PER PROFILE ====================
+  // Real OS clocks drift ±1-15s from NTP time. Detectors measure the
+  // gap: (server Date response header ms) - (client Date.now() ms).
+  // Perfectly synced sessions from one operator = cluster signal.
+  //
+  // Fix: inject a stable per-profile offset into Date.now() AND
+  // performance.timeOrigin so our clock drift looks realistic and
+  // varies across our profile pool.
+  try {
+    const _gtClockSeed = (FP && FP.seed_hash) || 0;
+    // Range: -8s to +8s offset, per profile stable.
+    const _gtClockOffsetMs =
+      (((_gtClockSeed ^ 0x5a5a5a5a) & 0xffff) / 65535 - 0.5) * 16000;
+    // Date.now() override
+    const _origDateNow = Date.now.bind(Date);
+    Date.now = function() {
+      return _origDateNow() + _gtClockOffsetMs;
+    };
+    // new Date() with no args should also reflect skew
+    const _OrigDate = window.Date;
+    const PatchedDate = new Proxy(_OrigDate, {
+      construct(target, args) {
+        if (args.length === 0) {
+          return new target(_origDateNow() + _gtClockOffsetMs);
+        }
+        return new target(...args);
+      },
+      apply(target, thisArg, args) {
+        if (args.length === 0) {
+          return new target(_origDateNow() + _gtClockOffsetMs).toString();
+        }
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    try {
+      // Preserve static methods (parse, UTC) via Proxy get
+      window.Date = PatchedDate;
+    } catch(e){}
+    // performance.timeOrigin + performance.now() consistency
+    try {
+      const _origTO = Object.getOwnPropertyDescriptor(
+        Performance.prototype, 'timeOrigin');
+      if (_origTO && _origTO.get) {
+        Object.defineProperty(Performance.prototype, 'timeOrigin', {
+          configurable: true,
+          get: function() {
+            return _origTO.get.call(this) + _gtClockOffsetMs;
+          },
+        });
+      }
+    } catch(e){}
+  } catch(e){}
+
+  // ================ v0.12.76 — FINAL CLOSURE ===============================
+
+  // ---- Extension fingerprint simulation (uBlock-like signature) ---------
+  // ~65% of Chrome users run uBlock Origin or similar. These extensions
+  // inject invisible DOM markers (e.g. hidden <style>) that leak via
+  // getComputedStyle probes. Our sessions have NONE = atypical.
+  // Fix: add an invisible uBlock-like <style> block to the page so
+  // detectors that probe for ad-blocker presence see one.
+  try {
+    const _gtSeedExt = (FP && FP.seed_hash) || 0;
+    const _hasAdblock = ((_gtSeedExt >> 5) & 0xff) < 166;  // ~65%
+    if (_hasAdblock && document && document.documentElement) {
+      const addMarker = () => {
+        try {
+          if (document.getElementById('__gt_ubo__')) return;
+          const s = document.createElement('style');
+          s.id = '__gt_ubo__';
+          // Hide common ad selectors (uBlock-style)
+          s.textContent =
+            '.adsbygoogle{display:none!important;}' +
+            '[id*="google_ads_iframe"]{display:none!important;}';
+          (document.head || document.documentElement).appendChild(s);
+        } catch(e){}
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', addMarker);
+      } else {
+        addMarker();
+      }
+    }
+  } catch(e){}
+
+  // ---- IndexedDB staleness for returning visitors -----------------------
+  // Fresh contexts have empty IDB. Returning-visitor cookies + empty IDB
+  // = inconsistent. For profiles with persistent cookies, pre-create
+  // an empty database so IDB "has history".
+  try {
+    if (window.indexedDB && document.cookie.length > 20) {
+      // Fire-and-forget: open a benign database so IDB has an entry
+      setTimeout(() => {
+        try {
+          const req = indexedDB.open('__gt_history__', 1);
+          req.onupgradeneeded = (ev) => {
+            try { ev.target.result.createObjectStore('h'); } catch(_){}
+          };
+        } catch(e){}
+      }, 200);
+    }
+  } catch(e){}
+
+  // ---- Cache Storage API behavior ---------------------------------------
+  // caches.keys() usually returns a short list for returning visitors.
+  // For fresh profiles the empty list is consistent — but when
+  // document.cookie indicates returning visitor, return a fake entry.
+  try {
+    if (window.caches && caches.keys && document.cookie.length > 20) {
+      const _origKeys = caches.keys.bind(caches);
+      caches.keys = async function() {
+        const real = await _origKeys();
+        if (real.length > 0) return real;
+        return ['workbox-precache-v2'];
+      };
+    }
+  } catch(e){}
+
+  // ---- PaymentRequest.canMakePayment() shim ------------------------------
+  try {
+    if (!window.PaymentRequest
+        && PROFILE.browser.includes('chrome')) {
+      const PR = function(methods, details, options) {
+        this._methods = methods;
+        this._details = details;
+        this.show = async () => {
+          throw new DOMException('User cancelled', 'AbortError');
+        };
+        this.abort = async () => undefined;
+        this.canMakePayment = async () => false;  // default: no methods
+        this.hasEnrolledInstrument = async () => false;
+        this.addEventListener = () => {};
+        this.removeEventListener = () => {};
+        this.onpaymentmethodchange = null;
+      };
+      Object.defineProperty(window, 'PaymentRequest', {
+        get: () => PR, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Idle Detection API (Chrome 94+ with permission) -------------------
+  try {
+    if (!window.IdleDetector && PROFILE.browser.includes('chrome')) {
+      const ID = function() {
+        this.userState = null;
+        this.screenState = null;
+        this.start = async (opts) => undefined;
+        this.addEventListener = () => {};
+        this.removeEventListener = () => {};
+        this.onchange = null;
+      };
+      ID.requestPermission = async () => 'denied';
+      Object.defineProperty(window, 'IdleDetector', {
+        get: () => ID, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- WebOTP API (Chrome 93+) -------------------------------------------
+  try {
+    if (navigator.credentials && !window.OTPCredential
+        && PROFILE.browser.includes('chrome') && PROFILE.is_mobile) {
+      const OC = function() {};
+      Object.defineProperty(window, 'OTPCredential', {
+        get: () => OC, configurable: true,
+      });
+    }
+  } catch(e){}
+
+  // ---- Contact Picker API (mobile Chrome) --------------------------------
+  try {
+    if (!navigator.contacts && PROFILE.is_mobile
+        && PROFILE.browser.includes('chrome')) {
+      const _cp = {
+        async select() {
+          throw new DOMException('User cancelled', 'AbortError');
+        },
+        async getProperties() {
+          return ['name', 'email', 'tel'];
+        },
+      };
+      Object.defineProperty(Navigator.prototype, 'contacts', {
+        get: () => _cp, configurable: true,
+      });
+    }
+  } catch(e){}
+
   // ================ v0.12.75 — FINAL REALISTIC ROUND ======================
 
   // ---- prefers-color-scheme + prefers-reduced-motion per profile --------

@@ -146,6 +146,22 @@ class JourneyRunner:
                                 actor,
                                 url=entry_step.payload["target_url"],
                             )
+                    # v0.12.76 — challenge detection. If we landed on
+                    # Cloudflare/DataDome/hCaptcha instead of the target,
+                    # abort cleanly, flag the proxy as burned, and don't
+                    # waste dwell time or clicks.
+                    from ghosttraffic.behavior.challenge_detect import \
+                        detect_challenge
+                    challenge = await detect_challenge(actor.page)
+                    if challenge:
+                        log.warning(
+                            "challenge detected step=%s challenge=%s url=%s — aborting",
+                            step.kind.value, challenge, actor.page.url[:80])
+                        result.step_failures.append(
+                            {"step": step.kind.value,
+                             "err": f"challenge:{challenge}"})
+                        result.outcome = "challenge_block"
+                        break  # stop running further steps
                     # v0.12.68 — natural idle-event emission runs in
                     # parallel with the dwell so the tab's event-type
                     # distribution (visibility/focus/mouseout/key) looks
