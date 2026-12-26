@@ -113,6 +113,10 @@ export const api = {
   // v0.12.54: observability trio surfaced on the Dashboard
   proxyUsage: () => j<any>('/proxy/usage'),
   stealthStatus: () => j<any>('/stealth/status'),
+  // v0.12.78: full leak guard scan — one button, 7 checks
+  fullLeakScan: (country: string = 'US') =>
+    j<any>('/audit/full-scan?country=' + encodeURIComponent(country),
+           { method: 'POST' }),
   sessionsLive: () => j<any>('/sessions/live'),
   // v0.12.55: ROI — cost per 1000 impressions this month
   proxyRoi: () => j<any>('/proxy/roi'),

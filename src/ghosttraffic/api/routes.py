@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.77"}
+    return {"ok": True, "version": "0.12.78"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -586,7 +586,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.77",
+        "version": "0.12.78",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -646,6 +646,17 @@ def quality_mode() -> dict:
     the pipeline is currently honouring (test vs production)."""
     from ghosttraffic.behavior.quality_mode import describe_mode
     return describe_mode()
+
+
+@router.post("/audit/full-scan")
+async def audit_full_scan(country: str = "US") -> dict:
+    """Run complete leak-guard scan: 7 checks in one call.
+
+    Returns verdict (pass/warn/fail) + per-check detail with hints.
+    Used by chef on the Audit tab's "Run Full Leak Guard" button.
+    """
+    from ghosttraffic.audit.full_scan import run_full_scan
+    return await run_full_scan(country=country)
 
 
 @router.get("/stealth/status")
@@ -719,7 +730,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.77",
+        "version": "0.12.78",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,

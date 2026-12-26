@@ -12,6 +12,20 @@ export function Flow() {
   const [recent, setRecent] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [auto, setAuto] = useState(false);
+  // v0.12.78 — Full Leak Guard scan state
+  const [scanRunning, setScanRunning] = useState(false);
+  const [scanReport, setScanReport] = useState<any>(null);
+
+  async function runLeakScan() {
+    setScanRunning(true);
+    try {
+      const r = await runAction(push, 'Leak Guard scan',
+        () => api.fullLeakScan('US'));
+      if (r) setScanReport(r);
+    } finally {
+      setScanRunning(false);
+    }
+  }
 
   async function refresh() {
     setLoading(true);
@@ -50,7 +64,51 @@ export function Flow() {
           <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
           auto-refresh (30s)
         </label>
+        <button
+          className="btn-primary ml-auto"
+          onClick={runLeakScan}
+          disabled={scanRunning}
+          title="Runs every stealth + leak check in one pass: stealth layers, proxy canary, env config, DB health, profile diversity, recent challenges, clock sanity.">
+          {scanRunning ? 'Scanning...' : 'Run Full Leak Guard'}
+        </button>
       </div>
+
+      {scanReport && (
+        <div className="card p-6 space-y-3">
+          <div className="flex items-baseline gap-4">
+            <div className={'text-2xl font-bold ' + (
+              scanReport.verdict === 'pass' ? 'text-emerald-400'
+              : scanReport.verdict === 'warn' ? 'text-amber-400'
+              : 'text-red-400'
+            )}>
+              Leak Guard: {scanReport.verdict.toUpperCase()}
+            </div>
+            <div className="text-sm text-slate-400">
+              {scanReport.passed} pass · {scanReport.warned} warn · {scanReport.failed} fail
+              <span className="ml-2 text-xs">({scanReport.elapsed_ms}ms)</span>
+            </div>
+          </div>
+          <div className="space-y-1 text-sm">
+            {scanReport.checks.map((c: any) => (
+              <div key={c.name} className="flex items-start gap-3 py-1 border-b border-slate-800">
+                <span className={
+                  c.status === 'pass' ? 'text-emerald-400'
+                  : c.status === 'warn' ? 'text-amber-400'
+                  : 'text-red-400'
+                }>
+                  {c.status === 'pass' ? '✓' : c.status === 'warn' ? '⚠' : '✗'}
+                </span>
+                <span className="font-mono text-slate-200 min-w-[160px]">{c.name}</span>
+                <span className="text-slate-300 flex-1">{c.detail}</span>
+                {c.hint && <span className="text-xs text-slate-500 italic">({c.hint})</span>}
+              </div>
+            ))}
+          </div>
+          <div className="text-xs text-slate-500 pt-2 border-t border-slate-800">
+            Auto-runs every 24h via cron. Failures surface as alerts.
+          </div>
+        </div>
+      )}
 
       {report && (
         <div className="card p-6 space-y-4">

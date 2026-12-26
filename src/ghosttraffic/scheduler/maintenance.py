@@ -275,3 +275,36 @@ async def job_db_vacuum() -> None:
                      "(%d → %d pages)", saved, before, after)
     except Exception as e:
         log.exception("cron.db_vacuum failed: %r", e)
+
+
+async def job_leak_guard() -> None:
+    """Daily full leak-guard scan. Runs every 24h. Logs verdict and
+    fires alert if any check failed.
+
+    Chef sees scheduled scan results in Debug tab. Anything FAILED
+    also surfaces to the alert queue so chef knows immediately."""
+    try:
+        from ghosttraffic.audit.full_scan import run_full_scan
+        from ghosttraffic.obs.alerts import alert_sink
+        report = await run_full_scan()
+        v = report.get("verdict", "unknown")
+        passed = report.get("passed", 0)
+        failed = report.get("failed", 0)
+        warned = report.get("warned", 0)
+        log.info("cron.leak_guard: verdict=%s passed=%d warn=%d fail=%d",
+                 v, passed, warned, failed)
+        if failed > 0:
+            fails = [c for c in report.get("checks", [])
+                     if c.get("status") == "fail"]
+            fail_names = ", ".join(c.get("name", "?") for c in fails)
+            try:
+                await alert_sink().emit(
+                    kind="leak_guard",
+                    scope="ghosttraffic",
+                    message=f"Leak Guard scan FAILED — checks: {fail_names}. "
+                            f"Open Flow tab and run Full Leak Guard for detail.",
+                )
+            except Exception as ae:
+                log.warning("alert dispatch failed: %r", ae)
+    except Exception as e:
+        log.exception("cron.leak_guard failed: %r", e)
