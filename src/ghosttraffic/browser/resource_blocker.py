@@ -33,10 +33,60 @@ MODES: dict[str, set[str]] = {
 }
 
 
+# v0.12.97: known ad-network / analytics / tag-manager domains that
+# chef's monetized sites MUST load to render ads and count impressions.
+# These are ALWAYS allowed through the resource blocker — otherwise
+# the ad slot stays empty (chef saw "Advertisement" grey placeholder
+# with no ad filled on cyberanowar.xyz).
+AD_NETWORK_HOSTS = frozenset({
+    # Adsterra
+    "adsterra.com", "adsterratools.com", "highperformanceformat.com",
+    "revenuecpmgate.com", "topcreativeformat.com",
+    "profitabledisplaynetwork.com", "displayverification.com",
+    "superauctions.pro", "bebi.com", "adscpmproftrkr.com",
+    "pubna.net", "addroplet.com", "adcrfix.com",
+    # PropellerAds
+    "propellerads.com", "propu.sh", "onclickperformance.com",
+    "onclkds.com", "eluxer.net", "quasarturnedinboard.com",
+    # HilltopAds
+    "hilltopads.net", "sprintservesrv.com",
+    # AdMaven / AdCash / common popunder networks
+    "admaven.com", "adcash.com", "aclsrv.com", "zedo.com",
+    "clickaine.com", "popmyads.com", "popcash.net",
+    # Google Ads (if publisher uses hybrid AdSense + Adsterra)
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+    "adtrafficquality.google", "googletagservices.com",
+    "googletagmanager.com", "google-analytics.com", "g.doubleclick.net",
+    # Media.net, Taboola, Outbrain (common publisher alternatives)
+    "media.net", "contextual.media.net", "taboola.com",
+    "outbrain.com", "zemanta.com",
+    # Common CDN/trackers ad scripts depend on
+    "cloudfront.net", "jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com",
+    # Analytics (so publisher-side JS doesn't throw on missing)
+    "hotjar.com", "mixpanel.com", "segment.io",
+    # Fingerprint collectors ad networks use
+    "px-cloud.net", "perimeterx.net", "captcha-delivery.com",
+})
+
+
+def _is_ad_network(host: str) -> bool:
+    if not host:
+        return False
+    for h in AD_NETWORK_HOSTS:
+        if host == h or host.endswith("." + h):
+            return True
+    return False
+
+
 async def install(context, mode: str = "balanced",
                   allow_hosts: Iterable[str] | None = None) -> None:
     """Attach the blocker to a BrowserContext. Idempotent on repeated calls
-    for the same context — Playwright deduplicates routes internally."""
+    for the same context — Playwright deduplicates routes internally.
+    v0.12.97: ALWAYS passes-through ad network + analytics domains so
+    publisher ad slots actually fill. Scripts are NEVER blocked in any
+    mode (they're not in any MODES set) which is correct, but the
+    IMAGES served BY ad networks were being stubbed to 1x1 PNG — now
+    they pass through intact."""
     blocked = MODES.get(mode, MODES["balanced"])
     if not blocked:
         return
@@ -45,13 +95,20 @@ async def install(context, mode: str = "balanced",
     async def _route(route):
         req = route.request
         try:
-            # Honor the target host (we always want it to see full assets)
+            from urllib.parse import urlparse
+            host = urlparse(req.url).hostname or ""
+
+            # 1. Always allow ad networks (chef's money flow)
+            if _is_ad_network(host):
+                await route.continue_()
+                return
+
+            # 2. Always allow the target host (full assets)
             if allow_set:
-                from urllib.parse import urlparse
-                host = urlparse(req.url).hostname or ""
                 if any(host.endswith(h) for h in allow_set):
                     await route.continue_()
                     return
+
             if req.resource_type in blocked:
                 if req.resource_type == "image":
                     # Serve a 1x1 PNG so images still exist in the DOM but

@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.96"}
+    return {"ok": True, "version": "0.12.97"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -586,7 +586,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.96",
+        "version": "0.12.97",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -754,7 +754,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.96",
+        "version": "0.12.97",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,
@@ -821,3 +821,18 @@ def proxy_burned_ips_clear() -> dict:
     region or when chef knows the pool was refreshed."""
     from ghosttraffic.proxies.ip_burn import clear
     return {"ok": True, "cleared": clear()}
+
+
+class AdCheckIn(BaseModel):
+    url: str
+    stealth_off: bool = False
+
+
+@router.post("/diag/ad-check")
+@_safe
+async def diag_ad_check(payload: AdCheckIn) -> dict:
+    """v0.12.97 — Diagnostic: open a headed browser to a URL, record
+    every ad-network request/response, verify the slot has rendered
+    content. Chef can see exactly WHY ads aren't showing."""
+    from ghosttraffic.tools.ad_diag import ad_render_check
+    return await ad_render_check(payload.url, stealth_off=payload.stealth_off)

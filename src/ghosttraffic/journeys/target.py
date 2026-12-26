@@ -107,4 +107,20 @@ async def on_target(actor: Actor, *, min_seconds: int, max_seconds: int,
     except Exception as e:
         log.debug("intent/multi-page skipped: %r", e)
 
+    # v0.12.97: scroll through every ad slot on the page so each gets
+    # >=1s in viewport. Many Adsterra/AdSense/Taboola slots trigger
+    # the ACTUAL ad render only when IntersectionObserver confirms
+    # >=50% visibility for >=1s. Without this pass chef sees empty
+    # "Advertisement" grey boxes — the ad script fired but never
+    # rendered because the slot was never in view.
+    try:
+        from ghosttraffic.behavior.ad_viewability import dwell_on_ads
+        visited = await dwell_on_ads(actor, max_slots=4,
+                                      per_slot_seconds=2.0)
+        if visited:
+            elapsed += visited * 2.0
+            log.debug("ad_viewability: dwelled on %d slots", visited)
+    except Exception as e:
+        log.debug("ad_viewability skipped: %r", e)
+
     return elapsed
