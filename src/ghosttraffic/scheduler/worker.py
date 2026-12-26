@@ -119,6 +119,20 @@ class Worker:
 
     async def run_one(self, job: Job) -> bool:
         self._refresh_mode()
+        # v0.12.82 Power Pack — preflight fast-reject: cheap checks
+        # before paying the 2-3s Chromium launch cost. Saves CPU + RAM
+        # when a session is doomed anyway (campaign paused, bad target,
+        # challenge storm, daily cap hit).
+        try:
+            from ghosttraffic.scheduler.preflight import preflight
+            block = preflight(job.campaign_id)
+            if block:
+                reason, hint = block
+                log.info("preflight skip job=%s %s: %s",
+                         job.id, reason, hint)
+                return False
+        except Exception as e:
+            log.debug("preflight error (non-fatal): %r", e)
         # Periodic browser recycle — before every Nth session, rebuild
         # the BrowserController so leaked Chromium memory from previous
         # sessions is reclaimed. Chef sees steady RAM on long runs.

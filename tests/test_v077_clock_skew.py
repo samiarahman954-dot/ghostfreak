@@ -3,10 +3,14 @@ import pathlib
 
 
 def test_clock_skew_installed():
+    """v0.12.84: skew via Object.defineProperty(Date, 'now', ...)
+    instead of Date.now = fn — safer against site code."""
     src = pathlib.Path("src/ghosttraffic/browser/stealth.py").read_text(encoding="utf-8")
     assert "_gtClockOffsetMs" in src
-    assert "Date.now = function" in src
-    assert "performance.timeOrigin" in src.replace(" ", "").replace("'timeOrigin'", "performance.timeOrigin").replace("\"timeOrigin\"", "performance.timeOrigin")
+    assert "Object.defineProperty(Date, 'now'" in src or \
+           'Object.defineProperty(Date, "now"' in src or \
+           "Date.now = function" in src
+    assert "'timeOrigin'" in src or '"timeOrigin"' in src
 
 
 def test_clock_skew_range():
@@ -23,10 +27,13 @@ def test_clock_skew_uses_seed_hash():
     assert "0x5a5a5a5a" in src
 
 
-def test_new_date_without_args_skewed():
+def test_no_date_proxy_v084():
+    """v0.12.84: Date proxy removed — breaks React/Next.js (imdb.com).
+    Only Date.now and performance.timeOrigin are skewed now."""
     src = pathlib.Path("src/ghosttraffic/browser/stealth.py").read_text(encoding="utf-8")
-    assert "PatchedDate" in src
-    assert "if (args.length === 0)" in src
+    assert "new Proxy(_OrigDate" not in src, \
+        "Date proxy must stay removed — it crashes modern sites"
+    assert "window.Date = PatchedDate" not in src
 
 
 def test_timeorigin_consistent():

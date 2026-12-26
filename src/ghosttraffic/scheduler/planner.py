@@ -44,6 +44,17 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
               rng: random.Random | None = None) -> list[dict]:
     if target_sessions <= 0:
         return []
+    # v0.12.83 Scale Fortress — hard cap per campaign per day.
+    # Prevents chef from accidentally queuing 50k and OOMing the
+    # planner. At 2000/campaign/day, 1 machine can keep up.
+    import os
+    hard_cap = int(os.environ.get("GT_DAILY_HARD_CAP", "2000"))
+    if target_sessions > hard_cap:
+        log.warning(
+            "plan_day: target_sessions=%d exceeds hard cap=%d — clamping. "
+            "Set GT_DAILY_HARD_CAP env to raise, or use multiple machines.",
+            target_sessions, hard_cap)
+        target_sessions = hard_cap
     rng = rng or random.Random()
     date = date or dt.date.today()
 

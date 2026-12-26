@@ -86,7 +86,7 @@ _pool_task: asyncio.Task | None = None
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True, "version": "0.12.80"}
+    return {"ok": True, "version": "0.12.84"}
 
 
 class ProfileGenRequest(BaseModel):
@@ -586,7 +586,7 @@ def debug_system() -> dict:
                          "DATABASE_URL", "REDIS_URL",
                          "PLAYWRIGHT_BROWSERS_PATH"}]
     return {
-        "version": "0.12.80",
+        "version": "0.12.84",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "user": getpass.getuser(),
@@ -646,6 +646,26 @@ def quality_mode() -> dict:
     the pipeline is currently honouring (test vs production)."""
     from ghosttraffic.behavior.quality_mode import describe_mode
     return describe_mode()
+
+
+@router.get("/power/stats")
+@_safe
+def power_stats() -> dict:
+    """v0.12.82 Power Pack dashboard — scaler, IP cache, preflight metrics."""
+    from ghosttraffic.proxies.ip_cache import get_cache
+    from ghosttraffic.browser.resource_governor import governor
+    out = {
+        "resource_governor": governor.status(),
+        "ip_cache": get_cache().stats(),
+        "features": {
+            "adaptive_scaler": True,
+            "ip_cache": True,
+            "preflight_fast_reject": True,
+            "browser_recycle": True,
+            "trace_prune": True,
+        },
+    }
+    return out
 
 
 @router.post("/audit/full-scan")
@@ -730,7 +750,7 @@ def stealth_status() -> dict:
     else:
         verdict = f"incomplete — {req_total - req_active} required layers inactive"
     return {
-        "version": "0.12.80",
+        "version": "0.12.84",
         "layers": all_layers,
         "required_active": req_active,
         "required_total": req_total,

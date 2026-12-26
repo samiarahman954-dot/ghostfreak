@@ -308,3 +308,130 @@ async def job_leak_guard() -> None:
                 log.warning("alert dispatch failed: %r", ae)
     except Exception as e:
         log.exception("cron.leak_guard failed: %r", e)
+
+
+async def job_prune_traces() -> None:
+    """Delete trace folders older than GT_TRACE_RETENTION_DAYS (default 7).
+    At 1000 sessions/day each trace is ~500KB-2MB (step log + screenshots);
+    1 week of history = ~5-14GB. Default retention keeps a week; chef can
+    tune via env.
+
+    Also respects a soft cap: if traces dir exceeds GT_TRACE_MAX_MB
+    (default 2000MB = 2GB), delete the oldest trace folders until under
+    cap even if they're inside the retention window."""
+    try:
+        import os
+        import shutil
+        import time
+        from pathlib import Path
+        from ghosttraffic.obs.traces import trace_root
+        root = trace_root()
+        if not root.exists():
+            return
+        retention_days = int(os.environ.get("GT_TRACE_RETENTION_DAYS", "7"))
+        max_mb = int(os.environ.get("GT_TRACE_MAX_MB", "2000"))
+        cutoff = time.time() - retention_days * 86400
+        folders = []
+        total_bytes = 0
+        for p in root.iterdir():
+            if not p.is_dir():
+                continue
+            try:
+                stat = p.stat()
+            except OSError:
+                continue
+            size = 0
+            for f in p.rglob("*"):
+                try:
+                    if f.is_file():
+                        size += f.stat().st_size
+                except OSError:
+                    pass
+            folders.append((p, stat.st_mtime, size))
+            total_bytes += size
+        age_pruned = 0
+        for p, mtime, size in folders:
+            if mtime < cutoff:
+                try:
+                    shutil.rmtree(p)
+                    age_pruned += 1
+                    total_bytes -= size
+                except OSError as e:
+                    log.warning("trace prune %s: %r", p.name, e)
+        # Size cap: if still over, oldest first
+        max_bytes = max_mb * 1024 * 1024
+        size_pruned = 0
+        remaining = [(p, m, s) for p, m, s in folders
+                     if p.exists() and m >= cutoff]
+        remaining.sort(key=lambda t: t[1])
+        for p, mtime, size in remaining:
+            if total_bytes <= max_bytes:
+                break
+            try:
+                shutil.rmtree(p)
+                size_pruned += 1
+                total_bytes -= size
+            except OSError:
+                pass
+        log.info("cron.prune_traces: age=%d size=%d remaining=%.1fMB",
+                 age_pruned, size_pruned, total_bytes / 1024 / 1024)
+    except Exception as e:
+        log.exception("cron.prune_traces failed: %r", e)
+
+
+async def job_session_archive() -> None:
+    """Delete profile_sessions rows older than
+    GT_SESSION_RETENTION_DAYS (default 30). At 50k sessions/month the
+    table would reach millions of rows and slow every query.
+
+    Archived data still lives in weekly_report summaries and the
+    ad_impressions table; chef's dashboards use aggregates, not raw
+    session rows past 30 days."""
+    try:
+        import os
+        import datetime as dt
+        from sqlalchemy import delete
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import ProfileSession
+        retention_days = int(os.environ.get("GT_SESSION_RETENTION_DAYS", "30"))
+        cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(
+            days=retention_days)
+        batch_size = int(os.environ.get("GT_SESSION_ARCHIVE_BATCH", "500"))
+        total_deleted = 0
+        with db_session() as s:
+            # Delete in batches so we don't lock the table under a
+            # 50k+ delete. SQLite deletes in batch via LIMIT in a
+            # subquery.
+            while True:
+                stmt = delete(ProfileSession).where(
+                    ProfileSession.id.in_(
+                        s.query(ProfileSession.id)
+                         .filter(ProfileSession.started_at < cutoff)
+                         .limit(batch_size)
+                         .subquery()
+                         .element.selected_columns.id
+                    )
+                )
+                # Fall-back: raw SQL for engines that reject the
+                # fancy subquery form
+                try:
+                    result = s.execute(stmt)
+                    batch = result.rowcount or 0
+                except Exception:
+                    rows = (s.query(ProfileSession.id)
+                            .filter(ProfileSession.started_at < cutoff)
+                            .limit(batch_size).all())
+                    if not rows:
+                        break
+                    ids = [r[0] for r in rows]
+                    s.execute(delete(ProfileSession).where(
+                        ProfileSession.id.in_(ids)))
+                    batch = len(ids)
+                s.commit()
+                total_deleted += batch
+                if batch < batch_size:
+                    break
+        log.info("cron.session_archive: pruned %d rows older than %dd",
+                 total_deleted, retention_days)
+    except Exception as e:
+        log.exception("cron.session_archive failed: %r", e)

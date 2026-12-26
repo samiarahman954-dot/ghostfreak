@@ -181,13 +181,15 @@ class ProfileSession(Base):
         GUID(), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
     )
     started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), server_default=func.now(), index=True
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     campaign_id: Mapped[str | None] = mapped_column(String(64), index=True)
     target_url: Mapped[str | None] = mapped_column(Text)
 
-    outcome: Mapped[str | None] = mapped_column(String(32))
+    # v0.12.83 Scale Fortress: outcome indexed for fast preflight checks
+    # at any queue depth — critical at 50k+ sessions.
+    outcome: Mapped[str | None] = mapped_column(String(32), index=True)
     impressions: Mapped[int] = mapped_column(Integer, default=0)
     smartlink_clicks: Mapped[int] = mapped_column(Integer, default=0)
     dwell_seconds: Mapped[float] = mapped_column(Float, default=0.0)

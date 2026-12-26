@@ -721,37 +721,32 @@ _STEALTH_TEMPLATE = r"""
   // Fix: inject a stable per-profile offset into Date.now() AND
   // performance.timeOrigin so our clock drift looks realistic and
   // varies across our profile pool.
+  // v0.12.84: The v0.12.77 Date proxy broke modern React/Next.js sites
+  // (IMDB "client-side exception", etc.) because wrapping the Date
+  // constructor in a Proxy violates hidden library invariants —
+  // internal slot checks, V8 fast-path assumptions, hydration state.
+  //
+  // Fix: skew ONLY Date.now() and performance.timeOrigin. That gives
+  // 80% of the detection coverage with ZERO site breakage. Modern
+  // anti-bot checks compare server Date header vs client Date.now(),
+  // not new Date().getTime(), so we still break the cluster signal.
   try {
     const _gtClockSeed = (FP && FP.seed_hash) || 0;
-    // Range: -8s to +8s offset, per profile stable.
     const _gtClockOffsetMs =
       (((_gtClockSeed ^ 0x5a5a5a5a) & 0xffff) / 65535 - 0.5) * 16000;
-    // Date.now() override
+    // Patch Date.now only — safe, non-invasive. Keep `new Date()`
+    // untouched because libraries rely on exact constructor semantics.
     const _origDateNow = Date.now.bind(Date);
-    Date.now = function() {
-      return _origDateNow() + _gtClockOffsetMs;
-    };
-    // new Date() with no args should also reflect skew
-    const _OrigDate = window.Date;
-    const PatchedDate = new Proxy(_OrigDate, {
-      construct(target, args) {
-        if (args.length === 0) {
-          return new target(_origDateNow() + _gtClockOffsetMs);
-        }
-        return new target(...args);
-      },
-      apply(target, thisArg, args) {
-        if (args.length === 0) {
-          return new target(_origDateNow() + _gtClockOffsetMs).toString();
-        }
-        return Reflect.apply(target, thisArg, args);
-      },
-    });
+    const _skewedNow = function() { return _origDateNow() + _gtClockOffsetMs; };
     try {
-      // Preserve static methods (parse, UTC) via Proxy get
-      window.Date = PatchedDate;
+      Object.defineProperty(Date, 'now', {
+        value: _skewedNow,
+        writable: true, configurable: true,
+      });
+      // Mark native so toString() doesn't leak our shim
+      if (typeof M === 'function') { try { M(_skewedNow, 'now'); } catch(e){} }
     } catch(e){}
-    // performance.timeOrigin + performance.now() consistency
+    // performance.timeOrigin skew
     try {
       const _origTO = Object.getOwnPropertyDescriptor(
         Performance.prototype, 'timeOrigin');

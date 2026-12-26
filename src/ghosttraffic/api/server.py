@@ -104,7 +104,7 @@ async def _lifespan(_: FastAPI):
             )
             from ghosttraffic.scheduler.maintenance import (
                 job_profile_restock, job_weekly_report, job_db_vacuum,
-                job_leak_guard)
+                job_leak_guard, job_prune_traces, job_session_archive)
             cron.register("housekeep",       3600,  job_housekeep)
             cron.register("guard_sweep",     1800,  job_guard_sweep)
             cron.register("db_backup",       86400, job_db_backup)
@@ -116,8 +116,10 @@ async def _lifespan(_: FastAPI):
             # chef's disk doesn't creep up over months of sessions.
             cron.register("db_vacuum",       604800, job_db_vacuum)
             cron.register("leak_guard_scan", 86400,  job_leak_guard)
+            cron.register("prune_traces",    21600, job_prune_traces)
+            cron.register("session_archive", 86400, job_session_archive)
             await cron.start()
-            log.info("cron runner active with 8 maintenance jobs")
+            log.info("cron runner active with 10 maintenance jobs")
     except Exception as e:
         log.exception("cron bootstrap failed")
     try:

@@ -81,12 +81,20 @@ class WorkerPool:
         gauges = asyncio.create_task(self._gauges())
         workers = [asyncio.create_task(self._worker_loop(i))
                    for i in range(self.concurrency)]
+        # v0.12.82 Power Pack — adaptive scaler
+        from ghosttraffic.scheduler.adaptive_scaler import AdaptiveScaler
+        self._scaler = AdaptiveScaler(self)
+        await self._scaler.start()
         await self._stop.wait()
         log.info("shutdown requested; draining workers ...")
         for t in workers:
             t.cancel()
         reclaimer.cancel()
         gauges.cancel()
+        try:
+            await self._scaler.stop()
+        except Exception:
+            pass
         for t in workers + [reclaimer, gauges]:
             try:
                 await t
