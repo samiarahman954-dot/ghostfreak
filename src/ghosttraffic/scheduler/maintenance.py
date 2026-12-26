@@ -227,8 +227,11 @@ async def job_weekly_report() -> None:
     try:
         from ghosttraffic.db.session import db_session
         from ghosttraffic.db.models import ProfileSession
-        from datetime import datetime, timedelta
-        cutoff = datetime.utcnow() - timedelta(days=7)
+        from datetime import datetime, timedelta, timezone
+        # v0.12.106: ProfileSession.started_at uses DateTime(timezone=True)
+        # so the cutoff MUST also be tz-aware — naive utcnow() raises
+        # TypeError("can't compare offset-naive and offset-aware datetimes")
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
         with db_session() as s:
             # Column is `started_at` (session start time), not `created_at`.
             rows = s.query(ProfileSession).filter(

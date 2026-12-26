@@ -50,6 +50,7 @@ def test_monitor_records_requests():
             self._handlers = {}
         def on(self, event, fn):
             self._handlers[event] = fn
+        async def wait_for_timeout(self, ms): pass
         async def evaluate(self, *a, **k):
             return {"containers": [], "hasAds": 0}
 
@@ -67,6 +68,7 @@ def test_monitor_summarize_computes_verdict():
 
     class _FakePage:
         def on(self, event, fn): pass
+        async def wait_for_timeout(self, ms): pass
         async def evaluate(self, *a, **k):
             return {
                 "containers": [
@@ -88,6 +90,7 @@ def test_monitor_detects_no_calls():
     from ghosttraffic.behavior.ad_render_monitor import AdRenderMonitor
     class _FakePage:
         def on(self, event, fn): pass
+        async def wait_for_timeout(self, ms): pass
         async def evaluate(self, *a, **k):
             return {"containers": [], "hasAds": 0}
     m = AdRenderMonitor()
@@ -99,6 +102,7 @@ def test_monitor_detects_empty_slots():
     from ghosttraffic.behavior.ad_render_monitor import AdRenderMonitor
     class _FakePage:
         def on(self, event, fn): pass
+        async def wait_for_timeout(self, ms): pass
         async def evaluate(self, *a, **k):
             return {
                 "containers": [

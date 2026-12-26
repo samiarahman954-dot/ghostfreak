@@ -115,7 +115,11 @@ async def on_target(actor: Actor, *, min_seconds: int, max_seconds: int,
     # rendered because the slot was never in view.
     try:
         from ghosttraffic.behavior.ad_viewability import dwell_on_ads
-        visited = await dwell_on_ads(actor, max_slots=4,
+        # v104: Veloz theme can have up to 9 ad slots on a post
+        # (header, in_article ×1-3, after_article, sidebar_top,
+        #  sidebar_sticky, anchor, footer, manual). Dwell on every
+        # one so each IntersectionObserver with rootMargin=800px fires.
+        visited = await dwell_on_ads(actor, max_slots=9,
                                       per_slot_seconds=2.0)
         if visited:
             elapsed += visited * 2.0

@@ -554,6 +554,19 @@ _STEALTH_TEMPLATE = r"""
       };
       chromeShim.loadTimes = () => ltimes;
       chromeShim.csi = csi;
+      // v0.12.102 — chrome.webstore shim. Real Chrome exposes this
+      // for Web Store integration; Adsterra/AdSense/some anti-bot
+      // scripts feature-detect it. Missing = "Chromium without Web
+      // Store" = likely headless → ads refuse to render.
+      chromeShim.webstore = {
+        onInstallStageChanged: { addListener: () => {},
+                                  removeListener: () => {},
+                                  hasListener: () => false },
+        onDownloadProgress: { addListener: () => {},
+                               removeListener: () => {},
+                               hasListener: () => false },
+        install: () => {},
+      };
       window.chrome = chromeShim;
     } catch(e){}
   }

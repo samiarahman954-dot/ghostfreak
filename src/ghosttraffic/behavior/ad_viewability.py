@@ -43,6 +43,12 @@ _AD_SELECTORS = [
     # Taboola / Outbrain
     '[id*="taboola-"]',
     '[class*="OUTBRAIN"]',
+    # v103 Veloz theme (chef's theme) — slots wrapped in .slot and
+    # ad only loads when the IntersectionObserver with rootMargin=800
+    # fires. Scroll each .slot into view to trigger the fill().
+    '.slot[data-slot]',
+    '[data-slot]',
+    '.slot-box',
     # Iframes that are almost certainly ads
     'iframe[src*="ads"]',
     'iframe[src*="adsterra"]',
