@@ -399,35 +399,24 @@ async def job_session_archive() -> None:
         batch_size = int(os.environ.get("GT_SESSION_ARCHIVE_BATCH", "500"))
         total_deleted = 0
         with db_session() as s:
-            # Delete in batches so we don't lock the table under a
-            # 50k+ delete. SQLite deletes in batch via LIMIT in a
-            # subquery.
+            # v0.12.85: simpler + portable — fetch a batch of ids, then
+            # DELETE WHERE id IN (list). Avoids SQLAlchemy 2.x's strict
+            # rejection of nested-subquery DELETE constructs. Works on
+            # SQLite and Postgres identically.
             while True:
-                stmt = delete(ProfileSession).where(
-                    ProfileSession.id.in_(
-                        s.query(ProfileSession.id)
-                         .filter(ProfileSession.started_at < cutoff)
-                         .limit(batch_size)
-                         .subquery()
-                         .element.selected_columns.id
-                    )
+                rows = (
+                    s.query(ProfileSession.id)
+                     .filter(ProfileSession.started_at < cutoff)
+                     .limit(batch_size)
+                     .all()
                 )
-                # Fall-back: raw SQL for engines that reject the
-                # fancy subquery form
-                try:
-                    result = s.execute(stmt)
-                    batch = result.rowcount or 0
-                except Exception:
-                    rows = (s.query(ProfileSession.id)
-                            .filter(ProfileSession.started_at < cutoff)
-                            .limit(batch_size).all())
-                    if not rows:
-                        break
-                    ids = [r[0] for r in rows]
-                    s.execute(delete(ProfileSession).where(
-                        ProfileSession.id.in_(ids)))
-                    batch = len(ids)
+                if not rows:
+                    break
+                ids = [r[0] for r in rows]
+                s.execute(delete(ProfileSession).where(
+                    ProfileSession.id.in_(ids)))
                 s.commit()
+                batch = len(ids)
                 total_deleted += batch
                 if batch < batch_size:
                     break
