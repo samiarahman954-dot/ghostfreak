@@ -39,12 +39,20 @@ MODES: dict[str, set[str]] = {
 # the ad slot stays empty (chef saw "Advertisement" grey placeholder
 # with no ad filled on cyberanowar.xyz).
 AD_NETWORK_HOSTS = frozenset({
-    # Adsterra
+    # Adsterra core
     "adsterra.com", "adsterratools.com", "highperformanceformat.com",
     "revenuecpmgate.com", "topcreativeformat.com",
     "profitabledisplaynetwork.com", "displayverification.com",
     "superauctions.pro", "bebi.com", "adscpmproftrkr.com",
     "pubna.net", "addroplet.com", "adcrfix.com",
+    # Adsterra ROTATING serving domains (chef's actual ad code uses
+    # these — they rotate frequently to defeat adblockers). Keep
+    # expanded over time as chef or community reports new ones.
+    "abscloud.org", "bauval.org", "vizorsoft.com", "adtng.com",
+    "plzadn.com", "tsyndicate.com", "doubleverify.com",
+    "revcontent.com", "zergnet.com", "onclasrv.com",
+    # Common Adsterra share-link / smartlink hosts
+    "boost-pages.com", "monolithictrend.com", "targetingbroker.com",
     # PropellerAds
     "propellerads.com", "propu.sh", "onclickperformance.com",
     "onclkds.com", "eluxer.net", "quasarturnedinboard.com",

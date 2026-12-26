@@ -77,21 +77,16 @@ CHROME_FLAGS_BASE = (
     "--disable-quic",
     # v0.12.59 — site-triggered reporting + Chrome phone-home closure.
     # background-networking already catches Chrome's OWN uploads
-    # (crash, sync, component update, translate). The flags below
-    # close SITE-INITIATED emissions: a site sets Reporting-Endpoints
-    # / NEL headers → the browser would otherwise POST reports
-    # separately; a site uses <a ping=> → the browser fires extra
-    # pings; a site calls Topics / Fledge / Attribution → the
-    # browser emits ad-tech data. All disabled.
-    "--no-pings",
+    # (crash, sync, component update, translate). We deliberately DO
+    # NOT disable ad-related features (Privacy Sandbox APIs, click
+    # pings, NEL/report) — chef runs this against monetized ad sites;
+    # disabling those APIs makes real Chrome != our Chrome and breaks
+    # ad delivery. Only non-ad telemetry we never need gets disabled
+    # here.
     "--safebrowsing-disable-auto-update",
     "--disable-component-update",
-    "--disable-features=NetworkErrorLogging,Reporting,"
-    "InterestGroupStorage,BrowsingTopics,"
-    "FledgeInterestGroupAPI,AttributionReporting,"
-    "MediaRouter,DialMediaRouteProvider,"
-    "SearchSuggest,SignedHTTPExchange,"
-    "InterestFeedContentSuggestions",
+    "--disable-features=MediaRouter,DialMediaRouteProvider,"
+    "SignedHTTPExchange,InterestFeedContentSuggestions",
 )
 
 # RAM-saver flags, applied on top of CHROME_FLAGS_BASE when GT_RAM_MODE=low
