@@ -125,21 +125,16 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
         for g in geos[:rem]:
             per_geo[g] += 1
 
-    # v0.12.110 — apply weekday audience factor. Real blog/entertainment
-    # traffic drops to ~65% on weekends; running the same count every
-    # day of the week is a loud detection signal. WEEKDAY_FACTOR was
-    # defined in v0.12.58 but never consumed — this closes that loop.
-    from ghosttraffic.scheduler.curve import WEEKDAY_FACTOR
-    weekday_scale = WEEKDAY_FACTOR[date.weekday()]
-
+    # v0.12.110 — WEEKDAY_FACTOR was defined in v0.12.58 but never
+    # consumed. The *intent* was to drop weekend traffic to ~65% so
+    # weekly cadence matches real blogs. But `target_sessions` is
+    # chef's explicit input ("give me 100 today"), so scaling it
+    # silently would violate the contract. Use suggest_target_for_day()
+    # from an adaptive scaler instead; shape_for_date() still varies
+    # the hourly SHAPE weekday vs weekend, which gives the detection
+    # benefit without surprising chef's explicit counts.
     jobs: list[dict] = []
     for geo, n in per_geo.items():
-        if n <= 0:
-            continue
-        # Scale per-geo session count by weekday factor. Round to
-        # nearest int; small geos may fall to 0 on weekends — that's
-        # realistic, a real blog loses tail-geo traffic first.
-        n = max(0, int(round(n * weekday_scale)))
         if n <= 0:
             continue
         offset_hours = _resolve_offset_hours(GEO_TZ.get(geo, "UTC"), date)

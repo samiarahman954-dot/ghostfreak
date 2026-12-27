@@ -128,6 +128,17 @@ def hourly_weights_utc(total_sessions: int, tz_offset_hours: int,
     return per_hour
 
 
+def suggested_target_for_day(base_daily: int,
+                              date: _dt.date | None = None) -> int:
+    """v0.12.110 — scale a baseline daily count by WEEKDAY_FACTOR for
+    a given date. Used by adaptive-scaler / cron auto-planner to pick
+    the right day-of-week target; NOT applied inside plan_day itself
+    because that would silently shrink chef's explicit target.
+    """
+    d = date or _dt.date.today()
+    return max(0, int(round(base_daily * WEEKDAY_FACTOR[d.weekday()])))
+
+
 def jitter_within_hour(count: int, hour: int,
                         rng: random.Random | None = None) -> list[int]:
     rng = rng or random.Random()
