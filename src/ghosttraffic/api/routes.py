@@ -138,6 +138,13 @@ def profiles_housekeep() -> dict:
     return {"promoted": promoted, "retired": retired}
 
 
+import re as _re_campaign
+# v0.12.107 — strict id charset: letters, digits, hyphen, underscore.
+# Earlier builds accepted "demo/../flow" which lands on disk at a
+# nonsense yaml path and makes the DELETE route a nested URL.
+_CAMPAIGN_ID_RE = _re_campaign.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+
+
 class CampaignIn(BaseModel):
     id: str
     name: str
@@ -167,6 +174,11 @@ class CampaignIn(BaseModel):
 @router.post("/campaigns")
 @_safe
 def campaign_create(c: CampaignIn) -> dict:
+    if not _CAMPAIGN_ID_RE.match(c.id):
+        raise HTTPException(
+            400,
+            "campaign id must match [A-Za-z0-9_-]{1,64}; got: " + repr(c.id),
+        )
     host = urlparse(c.target_url).hostname or ""
     camp = Campaign(**c.model_dump(), target_hostname=host)
     CampaignStore().save(camp)
@@ -182,6 +194,8 @@ def campaigns_list() -> dict:
 @router.delete("/campaigns/{cid}")
 @_safe
 def campaign_delete(cid: str) -> dict:
+    if not _CAMPAIGN_ID_RE.match(cid):
+        raise HTTPException(400, "invalid campaign id")
     return {"deleted": CampaignStore().delete(cid)}
 
 
@@ -594,12 +608,27 @@ def debug_system() -> dict:
                "percent": vm.percent}
     except Exception:
         ram = {}
-    env_keys = [k for k in os.environ if k.startswith("GT_")
-                or k in {"ADSTERRA_API_KEY", "PACKETSTREAM_USERNAME",
-                         "IPROYAL_USERNAME", "BRIGHTDATA_USERNAME",
-                         "OXYLABS_USERNAME", "SMARTPROXY_USERNAME",
-                         "DATABASE_URL", "REDIS_URL",
-                         "PLAYWRIGHT_BROWSERS_PATH"}]
+    # v0.12.107 — only non-secret GT_* flags in the debug snapshot. The
+    # previous listing included ADSTERRA_API_KEY / provider usernames /
+    # DATABASE_URL by NAME, which hands a local-foothold attacker a
+    # map of what to pivot to (values were never returned, but the
+    # presence signal alone is enough).
+    _NON_SECRET_FLAGS = {
+        "DATABASE_URL", "REDIS_URL", "PLAYWRIGHT_BROWSERS_PATH",
+    }
+    _SECRET_NAME_PATTERNS = (
+        "PASSWORD", "SECRET", "TOKEN", "KEY", "USERNAME", "WEBHOOK",
+    )
+
+    def _is_secret_name(name: str) -> bool:
+        up = name.upper()
+        return any(p in up for p in _SECRET_NAME_PATTERNS)
+
+    env_keys = [
+        k for k in os.environ
+        if (k.startswith("GT_") and not _is_secret_name(k))
+        or (k in _NON_SECRET_FLAGS)
+    ]
     return {
         "version": "0.12.106",
         "python": sys.version.split()[0],

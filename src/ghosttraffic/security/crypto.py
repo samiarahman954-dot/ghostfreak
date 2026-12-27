@@ -53,4 +53,27 @@ class FernetBox:
         try:
             return self._f.decrypt(token)
         except InvalidToken:
-            return token  # plaintext legacy file
+            # v0.12.107 — distinguish legacy plaintext from tampered/
+            # wrong-key ciphertext. Fernet tokens are URL-safe base64 of
+            # bytes that begin with the version byte 0x80 and carry a
+            # 32-byte HMAC tail. Legacy plaintext (JSON campaign store,
+            # old state file) almost always decodes as UTF-8 and starts
+            # with '{' / '[' / '#' / a letter. A string that base64-
+            # decodes AND begins with 0x80 is a real Fernet token that
+            # failed — propagate the InvalidToken so the caller knows
+            # a key rotation / tamper happened instead of silently
+            # feeding ciphertext into a parser.
+            import base64 as _b64
+            try:
+                raw = _b64.urlsafe_b64decode(token)
+                if raw and raw[0] == 0x80:
+                    raise  # real Fernet token, caller must handle
+            except (ValueError, TypeError):
+                pass
+            # Looks like plaintext — only return it if it's valid UTF-8
+            # so a random blob can't get laundered through here.
+            try:
+                token.decode("utf-8")
+            except UnicodeDecodeError:
+                raise  # not plaintext either — propagate
+            return token

@@ -122,8 +122,12 @@ async function spawnBackend() {
     if (fs.existsSync(stale)) fs.unlinkSync(stale);
   } catch (e) { /* ignore */ }
   _pushLog('[backend] spawning ' + exe + '\n');
+  // v0.12.107 — respect a user-set GT_API_PORT instead of force-pinning
+  // to 8787. Earlier builds silently overrode anything chef set in their
+  // OS env, so "my bot runs on 9090" never actually did.
+  const startPort = parseInt(process.env.GT_API_PORT || '8787', 10) || 8787;
   child = spawn(exe, [], {
-    env: Object.assign({}, process.env, { GT_API_PORT: '8787' }),
+    env: Object.assign({}, process.env, { GT_API_PORT: String(startPort) }),
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -141,7 +145,7 @@ async function spawnBackend() {
     _pushLog(`[backend] exited code=${code} sig=${sig}\n`);
     _onExit(code, sig);
   });
-  const port = await waitForBackend(8787, 120000);
+  const port = await waitForBackend(startPort, 120000);
   _pushLog(`[backend] ready on port ${port}\n`);
   return port;
 }

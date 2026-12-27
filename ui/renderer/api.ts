@@ -60,7 +60,7 @@ export const api = {
   campaignCreate: (body: any) =>
     j<any>('/campaigns', { method: 'POST', body: JSON.stringify(body) }),
   campaignDelete: (cid: string) =>
-    j<any>(`/campaigns/${cid}`, { method: 'DELETE' }),
+    j<any>(`/campaigns/${encodeURIComponent(cid)}`, { method: 'DELETE' }),
   planDay: (campaign_id: string, sessions: number) =>
     j<any>('/scheduler/plan-day', { method: 'POST',
             body: JSON.stringify({ campaign_id, sessions }) }),

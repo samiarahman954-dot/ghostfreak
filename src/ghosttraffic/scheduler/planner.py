@@ -89,10 +89,29 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
         # Adjust for rounding drift
         actual = sum(per_geo.values())
         delta = target_sessions - actual
-        if delta != 0:
-            # Give/take from the highest-weight country
+        # v0.12.107 — redistribute instead of clamping at the heaviest.
+        # Earlier builds did `max(0, per_geo[heaviest] + delta)`, which
+        # silently dropped sessions when delta was negative and larger
+        # in magnitude than the heaviest country's share.
+        if delta > 0:
+            # extra: feed the heaviest country first
             heaviest = max(geos, key=lambda g: weights[g])
-            per_geo[heaviest] = max(0, per_geo[heaviest] + delta)
+            per_geo[heaviest] += delta
+        elif delta < 0:
+            # shortage: take from the biggest buckets first until balanced
+            need = -delta
+            for g in sorted(geos, key=lambda x: -per_geo[x]):
+                take = min(need, per_geo[g])
+                per_geo[g] -= take
+                need -= take
+                if need == 0:
+                    break
+            if need != 0:
+                log.warning(
+                    "planner: could not reconcile %d sessions after "
+                    "weight redistribution (target=%d); plan will be "
+                    "short by that count", need, target_sessions,
+                )
     else:
         per_geo = {g: target_sessions // len(geos) for g in geos}
         rem = target_sessions - sum(per_geo.values())

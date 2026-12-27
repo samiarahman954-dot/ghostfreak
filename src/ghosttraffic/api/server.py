@@ -218,24 +218,41 @@ def _file_token() -> str:
     return p.read_text().strip() if p.exists() else ""
 
 
-def _find_free_port(start: int, span: int = 13) -> int:
-    """Try `start` first; if taken, walk up to `start + span - 1`. Picks
-    the first port a bind() succeeds on so uvicorn doesn't later crash
-    with [Errno 98] mid-start. 13 slots: 8787 → 8799."""
+def _bind_free_port(start: int, span: int = 13):
+    """Bind and return (socket, port). The caller hands the open socket
+    to uvicorn so there's no close → race → rebind window a hostile
+    local process can slip into. 13 slots: 8787 → 8799.
+
+    v0.12.107 — replaces _find_free_port (probe-then-close-then-rebind),
+    which had a TOCTOU: another process could grab the port between
+    probe close and uvicorn's bind, and uvicorn would crash [Errno 98]
+    on start-up — the very outcome the probe was meant to prevent.
+    """
     import socket
+    last_err: Exception | None = None
     for offset in range(span):
         candidate = start + offset
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                s.bind(("127.0.0.1", candidate))
-            return candidate
-        except OSError:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", candidate))
+            s.listen(128)
+            return s, candidate
+        except OSError as e:
+            last_err = e
             continue
     raise RuntimeError(
         f"Could not find a free port in range {start}-{start+span-1}. "
-        "Another GhostTraffic may already be running — close it and retry."
+        f"Last error: {last_err!r}. Another GhostTraffic may already "
+        f"be running — close it and retry."
     )
+
+
+def _find_free_port(start: int, span: int = 13) -> int:
+    """Back-compat wrapper. New callers should use _bind_free_port."""
+    sock, port = _bind_free_port(start, span)
+    sock.close()
+    return port
 
 
 def _write_port_file(port: int) -> None:
@@ -252,11 +269,16 @@ def _write_port_file(port: int) -> None:
 
 def run() -> None:
     requested = int(os.environ.get("GT_API_PORT", "8787"))
-    port = _find_free_port(requested)
+    # v0.12.107 — bind and hand the open socket to uvicorn. Closes the
+    # probe → rebind TOCTOU window completely.
+    sock, port = _bind_free_port(requested)
     if port != requested:
         log.warning("port %d busy, using %d instead", requested, port)
     _write_port_file(port)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info")
+    server = uvicorn.Server(cfg)
+    import asyncio as _asyncio
+    _asyncio.run(server.serve(sockets=[sock]))
 
 
 if __name__ == "__main__":
