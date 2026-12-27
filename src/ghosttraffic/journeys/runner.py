@@ -109,12 +109,40 @@ class JourneyRunner:
         bounce_prob = float(getattr(camp, "bounce_probability", 0.35)
                             if camp else 0.35)
         self._is_bounce = self._rng.random() < bounce_prob
+        # v0.12.109 — bounce shape variety. Earlier builds had ONE
+        # bounce pattern (scroll once, 3-14s, leave) → every bounced
+        # session looked identical. Real publisher bounce traffic has
+        # at least 5 shapes:
+        #   instant      — close within 2 s, no scroll
+        #   peek         — 3-8 s, one small scroll (fold check)
+        #   half-read    — 15-30 s, scroll past fold, bounce
+        #   back_button  — short dwell, back-to-referer
+        #   slow_abandon — long idle (phone dropped), 60-120 s
+        # Shape picked weighted so instant/peek dominate (natural
+        # browse-away pattern on mobile).
+        self._bounce_shape = None
         if self._is_bounce:
+            _SHAPES = [
+                ("instant",      0.25),
+                ("peek",         0.35),
+                ("half_read",    0.20),
+                ("back_button",  0.10),
+                ("slow_abandon", 0.10),
+            ]
+            _r = self._rng.random()
+            _acc = 0.0
+            for name, w in _SHAPES:
+                _acc += w
+                if _r <= _acc:
+                    self._bounce_shape = name
+                    break
+            self._bounce_shape = self._bounce_shape or "peek"
             try:
                 from ghosttraffic.obs.debug import activity as _act
                 _act("session.bounce",
                      session=str(self.session_id)[:8],
-                     prob=round(bounce_prob, 3))
+                     prob=round(bounce_prob, 3),
+                     shape=self._bounce_shape)
             except Exception:
                 pass
 
@@ -361,18 +389,65 @@ class JourneyRunner:
                         rng=self._rng,
                     ))
                     try:
-                        # v0.12.108 — bounce short-circuit. 3-14 s on
-                        # target, one scroll, no clicks, no intent sim.
-                        # Produces the "bounce visitor" shape real
-                        # publisher traffic has.
+                        # v0.12.109 — bounce shape dispatch. Each shape
+                        # emits a different dwell/scroll/exit signature
+                        # so bounced sessions don't all look identical
+                        # to Adsterra's engagement analytics.
                         if getattr(self, "_is_bounce", False):
-                            bdur = self._rng.uniform(3.0, 14.0)
-                            await actor.page.wait_for_timeout(500)
-                            try:
-                                await actor.scroll(self._rng.uniform(150, 400))
-                            except Exception:
-                                pass
-                            await actor.page.wait_for_timeout(bdur * 1000)
+                            shape = getattr(self, "_bounce_shape", "peek")
+                            if shape == "instant":
+                                # close within 2 s, no scroll at all
+                                bdur = self._rng.uniform(0.8, 2.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
+                            elif shape == "peek":
+                                # fold check — brief hesitation, one tiny scroll
+                                await actor.page.wait_for_timeout(
+                                    self._rng.uniform(300, 900))
+                                try:
+                                    await actor.scroll(
+                                        self._rng.uniform(80, 220))
+                                except Exception:
+                                    pass
+                                bdur = self._rng.uniform(3.0, 8.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
+                            elif shape == "half_read":
+                                # read for a bit, scroll past fold, leave
+                                await actor.page.wait_for_timeout(
+                                    self._rng.uniform(2000, 5000))
+                                try:
+                                    await actor.scroll(
+                                        self._rng.uniform(400, 900))
+                                except Exception:
+                                    pass
+                                bdur = self._rng.uniform(15.0, 30.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
+                            elif shape == "back_button":
+                                # short dwell then a real back-nav —
+                                # emits the actual popstate event real
+                                # users produce when hitting Back
+                                bdur = self._rng.uniform(4.0, 10.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
+                                try:
+                                    await actor.page.go_back(
+                                        wait_until="domcontentloaded",
+                                        timeout=5000)
+                                except Exception:
+                                    pass
+                            elif shape == "slow_abandon":
+                                # user set the phone down — long idle
+                                # with no interaction, then page unload
+                                await actor.page.wait_for_timeout(
+                                    self._rng.uniform(800, 1500))
+                                try:
+                                    await actor.scroll(
+                                        self._rng.uniform(100, 300))
+                                except Exception:
+                                    pass
+                                bdur = self._rng.uniform(60.0, 120.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
+                            else:
+                                bdur = self._rng.uniform(3.0, 14.0)
+                                await actor.page.wait_for_timeout(bdur * 1000)
                             dwelled = bdur
                         else:
                             dwelled = await on_target(

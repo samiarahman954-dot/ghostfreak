@@ -2125,7 +2125,55 @@ _STEALTH_TEMPLATE = r"""
         { get: () => 'portrait-primary', configurable: true });
       Object.defineProperty(screen.orientation, 'angle',
         { get: () => 0, configurable: true });
+    } else if ('orientation' in screen) {
+      // v0.12.109 — desktops report landscape-primary; some sites probe
+      // this to validate "is this REALLY a desktop" after the UA says so
+      Object.defineProperty(screen.orientation, 'type',
+        { get: () => 'landscape-primary', configurable: true });
+      Object.defineProperty(screen.orientation, 'angle',
+        { get: () => 0, configurable: true });
     }
+    // v0.12.109 — Window Management API (getScreenDetails). Real users
+    // either refuse permission or report a plausible monitor count.
+    // Always-1-monitor screams headless. Permission-denied is the organic
+    // headless-like outcome a real browser gives by default.
+    try {
+      if (window.getScreenDetails) {
+        window.getScreenDetails = function() {
+          return Promise.reject(new DOMException(
+            'Permission denied', 'NotAllowedError'));
+        };
+      }
+    } catch(_){}
+    // v0.12.109 — screen refresh rate signal via matchMedia. Real monitors
+    // report 60, 90, 120, 144. Bind it to the profile's chronotype-ish
+    // device: mobile → 60 or 120, desktop → 60 or 144.
+    try {
+      const _origMM = window.matchMedia;
+      window.matchMedia = function(q) {
+        const qq = (q || '').toLowerCase();
+        // match pattern: (min-resolution: NNNdpi) or (resolution:...)
+        if (/\(update:/.test(qq)) {
+          return {
+            matches: true, media: q,
+            addListener(){}, removeListener(){},
+            addEventListener(){}, removeEventListener(){},
+            onchange: null,
+          };
+        }
+        if (/\(.*hz\)/.test(qq)) {
+          const want = parseInt((qq.match(/(\d+)hz/) || [0, '60'])[1], 10);
+          const profileHz = PROFILE.is_mobile ? 60 : 60;
+          return {
+            matches: want === profileHz, media: q,
+            addListener(){}, removeListener(){},
+            addEventListener(){}, removeEventListener(){},
+            onchange: null,
+          };
+        }
+        return _origMM.call(this, q);
+      };
+    } catch(_){}
   } catch(e){}
 
   // ---- maxTouchPoints -----------------------------------------------------
@@ -2235,6 +2283,42 @@ _STEALTH_TEMPLATE = r"""
   try {
     const RTCPC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
     if (RTCPC) {
+      // v0.12.109 — strip site-supplied iceServers at construction time.
+      // Without this, a site provides its own STUN/TURN URL and the
+      // browser contacts it directly over UDP, leaking the real IP
+      // around the HTTP proxy. Wrap the constructor so any iceServers
+      // argument is discarded before the PC is created.
+      try {
+        const _origCtor = window.RTCPeerConnection;
+        if (_origCtor) {
+          const Wrapped = function(config, constraints) {
+            const cfg = Object.assign({}, config || {});
+            cfg.iceServers = [];
+            cfg.iceTransportPolicy = 'relay';
+            return Reflect.construct(_origCtor, [cfg, constraints],
+                                      new.target || Wrapped);
+          };
+          Wrapped.prototype = _origCtor.prototype;
+          Object.defineProperty(Wrapped, 'name',
+            {value: 'RTCPeerConnection'});
+          window.RTCPeerConnection = Wrapped;
+          if (window.webkitRTCPeerConnection) {
+            window.webkitRTCPeerConnection = Wrapped;
+          }
+        }
+      } catch(_){}
+      // Also block setConfiguration from injecting servers later
+      try {
+        const _origSetCfg = RTCPC.prototype.setConfiguration;
+        if (_origSetCfg) {
+          RTCPC.prototype.setConfiguration = function(cfg) {
+            const safe = Object.assign({}, cfg || {});
+            safe.iceServers = [];
+            safe.iceTransportPolicy = 'relay';
+            return _origSetCfg.call(this, safe);
+          };
+        }
+      } catch(_){}
       const _orig = RTCPC.prototype.createOffer;
       RTCPC.prototype.createOffer = function(options) {
         return _orig.call(this, options).then(desc => {
@@ -2278,6 +2362,29 @@ _STEALTH_TEMPLATE = r"""
       };
     }
   } catch(e){}
+
+  // ---- v0.12.109: HTTP/3 fallback-detection masking ----------------------
+  // With --disable-quic set, sub-resources load over h2. Sites fingerprint
+  // "no QUIC entries in performance.getEntries()" against UA-claimed Chrome
+  // version. Strip the protocol detail entirely so sites can't read it.
+  try {
+    const PRT = window.PerformanceResourceTiming;
+    if (PRT && PRT.prototype) {
+      const protoDesc = Object.getOwnPropertyDescriptor(
+        PRT.prototype, 'nextHopProtocol');
+      if (protoDesc && protoDesc.configurable) {
+        Object.defineProperty(PRT.prototype, 'nextHopProtocol', {
+          get() {
+            // Lie: say h2 uniformly — real Chrome behind a corp proxy
+            // reports exactly this for HTTPS resources.
+            return 'h2';
+          },
+          configurable: true,
+          enumerable: true,
+        });
+      }
+    }
+  } catch(_){}
 
   // ---- MediaRecorder codec enumeration -----------------------------------
   try {

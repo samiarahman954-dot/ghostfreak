@@ -63,6 +63,28 @@ class CampaignStore:
                 continue
         return out
 
+    def promote_backup_target(self, cid: str) -> tuple[str | None, str | None]:
+        """v0.12.109 — move the primary target to the first backup and
+        return (old_primary, new_primary). Returns (None, None) if there's
+        no backup to promote. Persisted on success so subsequent sessions
+        in the campaign pick up the new primary.
+        """
+        from urllib.parse import urlparse
+        c = self.load(cid)
+        if not c or not c.backup_target_urls:
+            return None, None
+        new_primary = c.backup_target_urls[0]
+        new_backups = list(c.backup_target_urls[1:])
+        # Rotate the burnt primary to the END so a transient block
+        # doesn't lose it permanently.
+        new_backups.append(c.target_url)
+        old = c.target_url
+        c.target_url = new_primary
+        c.target_hostname = urlparse(new_primary).hostname or ""
+        c.backup_target_urls = new_backups
+        self.save(c)
+        return old, new_primary
+
     def delete(self, cid: str) -> bool:
         p = self._path(cid)
         if p.exists():

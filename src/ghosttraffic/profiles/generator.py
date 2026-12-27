@@ -48,6 +48,77 @@ from ghosttraffic.profiles.schema import ProfileBlueprint
 _MAX_REGEN_TRIES = 8
 
 
+# v0.12.109 — device-model → specs lookup table. Finer joint-dist
+# check: a known device model must match the RAM / screen / DPR /
+# touch_points it actually ships with. Fingerprint DBs cross-ref
+# (model, ram_gb) and (model, screen_wxh) — mismatches are instant
+# synthetic-traffic signals.
+#
+# Table is intentionally sparse (top-20 phones by Adsterra traffic
+# share + major iPads + top MacBooks); unknown models skip the check.
+# Expand over time from gsmarena.com / apple spec pages.
+_DEVICE_SPECS: dict[str, dict] = {
+    # iPhone (model → (ram_gb, screen_w, screen_h, dpr, touch_points))
+    "iPhone 15 Pro Max":  {"ram": 8, "w": 430, "h": 932, "dpr": 3, "tp": 5},
+    "iPhone 15 Pro":      {"ram": 8, "w": 393, "h": 852, "dpr": 3, "tp": 5},
+    "iPhone 15 Plus":     {"ram": 6, "w": 430, "h": 932, "dpr": 3, "tp": 5},
+    "iPhone 15":          {"ram": 6, "w": 393, "h": 852, "dpr": 3, "tp": 5},
+    "iPhone 14 Pro Max":  {"ram": 6, "w": 430, "h": 932, "dpr": 3, "tp": 5},
+    "iPhone 14 Pro":      {"ram": 6, "w": 393, "h": 852, "dpr": 3, "tp": 5},
+    "iPhone 14 Plus":     {"ram": 6, "w": 428, "h": 926, "dpr": 3, "tp": 5},
+    "iPhone 14":          {"ram": 6, "w": 390, "h": 844, "dpr": 3, "tp": 5},
+    "iPhone 13":          {"ram": 4, "w": 390, "h": 844, "dpr": 3, "tp": 5},
+    "iPhone 13 mini":     {"ram": 4, "w": 375, "h": 812, "dpr": 3, "tp": 5},
+    "iPhone 12":          {"ram": 4, "w": 390, "h": 844, "dpr": 3, "tp": 5},
+    "iPhone SE (3rd)":    {"ram": 4, "w": 375, "h": 667, "dpr": 2, "tp": 5},
+    # iPad
+    "iPad Pro 12.9":      {"ram": 8, "w": 1024, "h": 1366, "dpr": 2, "tp": 11},
+    "iPad Air":           {"ram": 8, "w": 820, "h": 1180, "dpr": 2, "tp": 11},
+    "iPad":               {"ram": 4, "w": 810, "h": 1080, "dpr": 2, "tp": 10},
+    # MacBook (dpr 2 on retina)
+    "MacBook Pro 14":     {"ram": 16, "w": 1512, "h": 982, "dpr": 2, "tp": 0},
+    "MacBook Pro 16":     {"ram": 16, "w": 1728, "h": 1117, "dpr": 2, "tp": 0},
+    "MacBook Air 13":     {"ram": 8,  "w": 1440, "h": 900, "dpr": 2, "tp": 0},
+    # Samsung Galaxy (top sellers)
+    "Galaxy S24 Ultra":   {"ram": 12, "w": 412, "h": 915, "dpr": 3.5, "tp": 10},
+    "Galaxy S24":         {"ram": 8,  "w": 360, "h": 780, "dpr": 3.0, "tp": 10},
+    "Galaxy S23 Ultra":   {"ram": 12, "w": 412, "h": 915, "dpr": 3.5, "tp": 10},
+    "Galaxy S23":         {"ram": 8,  "w": 360, "h": 780, "dpr": 3.0, "tp": 10},
+    "Galaxy A54":         {"ram": 8,  "w": 360, "h": 780, "dpr": 3.0, "tp": 10},
+    # Pixel
+    "Pixel 8 Pro":        {"ram": 12, "w": 412, "h": 892, "dpr": 3.0, "tp": 10},
+    "Pixel 8":            {"ram": 8,  "w": 412, "h": 892, "dpr": 2.625, "tp": 10},
+    "Pixel 7":            {"ram": 8,  "w": 412, "h": 915, "dpr": 2.625, "tp": 10},
+}
+
+
+def _device_spec_violation(bp) -> str | None:
+    """Return a reason string if bp violates its known device spec,
+    else None. Unknown models skip (returns None)."""
+    model = (bp.device_model or "").strip()
+    spec = _DEVICE_SPECS.get(model)
+    if not spec:
+        return None
+    # Allow small screen variance (orientation swap, soft nav bar).
+    def _close(a, b, tol=0.05):
+        try:
+            return abs(float(a) - float(b)) <= max(1.0, float(b) * tol)
+        except (TypeError, ValueError):
+            return False
+    if bp.device_memory_gb and spec["ram"] and bp.device_memory_gb != spec["ram"]:
+        return f"{model}: ram_gb={bp.device_memory_gb} ships {spec['ram']}"
+    # Portrait OR landscape (w×h or h×w) both acceptable.
+    w, h = bp.screen_width, bp.screen_height
+    if not (
+        (_close(w, spec["w"]) and _close(h, spec["h"])) or
+        (_close(w, spec["h"]) and _close(h, spec["w"]))
+    ):
+        return (f"{model}: screen={w}x{h} ships {spec['w']}x{spec['h']}")
+    if not _close(bp.device_pixel_ratio, spec["dpr"], tol=0.1):
+        return (f"{model}: dpr={bp.device_pixel_ratio} ships {spec['dpr']}")
+    return None
+
+
 def _is_impossible_profile(bp) -> tuple[bool, str]:
     """Return (impossible, reason). Reason is only set if impossible."""
     os_fam = str(getattr(bp.os_family, "value", bp.os_family)).lower()
@@ -92,6 +163,10 @@ def _is_impossible_profile(bp) -> tuple[bool, str]:
     for prefix, oks in _TZ_COUNTRY_HINT.items():
         if tz.startswith(prefix) and bp.geo_country and bp.geo_country not in oks:
             return True, f"tz={tz} inconsistent with country={bp.geo_country}"
+    # v0.12.109 — device-spec cross-check
+    reason = _device_spec_violation(bp)
+    if reason:
+        return True, reason
     return False, ""
 
 

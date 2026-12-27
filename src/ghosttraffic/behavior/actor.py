@@ -202,13 +202,24 @@ class Actor:
         # user, matches exactly the shape the model expects.
         from ghosttraffic.behavior.motor_baseline import for_profile
         mb = for_profile(self.profile.id)
-        chunks = scroll_chunks(
+        # v0.12.109 — pin scroll style to profile id so a session is
+        # consistent (one user = one scroll style across every scroll
+        # of every session). Deterministic by profile_id hash so the
+        # same profile always picks the same style.
+        import hashlib as _h
+        _hbyte = _h.sha256(str(self.profile.id).encode()).digest()[0]
+        _style = ("wheel_clicker" if _hbyte < 115
+                   else "trackpad" if _hbyte < 205
+                   else "big_flicker")
+        from ghosttraffic.behavior.scroll import scroll_chunks_inertial
+        chunks = scroll_chunks_inertial(
             px, self.rng,
-            mu_per_tick=max(100.0,
-                            self.profile.scroll_velocity_mu * 0.35
+            impulse_mu=max(130.0,
+                            self.profile.scroll_velocity_mu * 0.45
                             * mb.scroll_momentum_bias),
-            sigma_per_tick=max(40.0,
+            impulse_sigma=max(40.0,
                                self.profile.scroll_velocity_mu * 0.15),
+            style=_style,
         )
         # v0.12.69 — IntersectionObserver natural dwell. Real readers
         # pause ~400-900ms between scroll bursts so lazy-load IO

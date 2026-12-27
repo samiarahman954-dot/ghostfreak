@@ -26,7 +26,8 @@ def scroll_chunks_inertial(total_px: float, rng: random.Random,
                            impulse_mu: float = 420.0,
                            impulse_sigma: float = 110.0,
                            decay_mu: float = 0.72,
-                           decay_sigma: float = 0.08) -> list[tuple[float, float]]:
+                           decay_sigma: float = 0.08,
+                           style: str | None = None) -> list[tuple[float, float]]:
     """Inertial scroll model: one impulse then exponential decay.
 
     Real humans flick / wheel-click and the scroll keeps going by
@@ -43,6 +44,30 @@ def scroll_chunks_inertial(total_px: float, rng: random.Random,
     """
     if total_px == 0:
         return []
+    # v0.12.109 — per-session scroll style. Real users split roughly:
+    #   wheel_clicker (~45%) — many small impulses, ~90-160px each,
+    #                           short pauses, predictable cadence
+    #   trackpad     (~35%)  — smooth large flick, long decay
+    #   big_flicker  (~20%)  — one huge impulse then rest, sparse
+    # Pass `style=` to lock a session into a preference. Omit for
+    # weighted random.
+    if style is None:
+        _r = rng.random()
+        if _r < 0.45:
+            style = "wheel_clicker"
+        elif _r < 0.80:
+            style = "trackpad"
+        else:
+            style = "big_flicker"
+    if style == "wheel_clicker":
+        impulse_mu = impulse_mu * 0.35
+        impulse_sigma = impulse_sigma * 0.45
+        decay_mu = min(0.95, decay_mu + 0.15)   # less decay (uniform ticks)
+    elif style == "big_flicker":
+        impulse_mu = impulse_mu * 1.7
+        impulse_sigma = impulse_sigma * 1.3
+        decay_mu = max(0.35, decay_mu - 0.1)    # sharper decay
+    # trackpad uses defaults
     direction = 1 if total_px > 0 else -1
     remaining = abs(total_px)
     out: list[tuple[float, float]] = []

@@ -260,17 +260,52 @@ class ProfileVault:
                 )
 
     def promote_graduates(self) -> int:
+        # v0.12.109 — age + visit-distribution gate. Age alone (30 days
+        # elapsed) is weak: a profile created 30 days ago that never ran
+        # a session until today still screams "fresh account". Real
+        # users accumulate visit-day history, not a wall-clock number.
+        # Require BOTH:
+        #   (a) created_at older than nursery_days
+        #   (b) at least floor(nursery_days / 3) distinct visit-days of
+        #       real session activity during that window (default 10
+        #       visit-days out of 30 elapsed — roughly "logged in once
+        #       every 3 days")
         cutoff = datetime.now(timezone.utc) - timedelta(
             days=settings.generator.nursery_days
         )
-        stmt = (
+        min_visit_days = max(1, settings.generator.nursery_days // 3)
+        # Count distinct calendar dates of ProfileSession per profile.
+        # SQLite-safe: use strftime on started_at.
+        from sqlalchemy import select, func, distinct
+        from ghosttraffic.db.models import ProfileSession
+        visit_day_counts = (
+            select(
+                ProfileSession.profile_id,
+                func.count(distinct(func.strftime(
+                    "%Y-%m-%d", ProfileSession.started_at
+                ))).label("vd"),
+            )
+            .group_by(ProfileSession.profile_id)
+            .subquery()
+        )
+        candidates = self.s.execute(
+            select(Profile.id)
+            .outerjoin(visit_day_counts,
+                        visit_day_counts.c.profile_id == Profile.id)
+            .where(and_(
+                Profile.state == ProfileState.nursery,
+                Profile.created_at < cutoff,
+                func.coalesce(visit_day_counts.c.vd, 0) >= min_visit_days,
+            ))
+        ).scalars().all()
+        if not candidates:
+            return 0
+        self.s.execute(
             update(Profile)
-            .where(and_(Profile.state == ProfileState.nursery,
-                        Profile.created_at < cutoff))
+            .where(Profile.id.in_(candidates))
             .values(state=ProfileState.active)
         )
-        result = self.s.execute(stmt)
-        return result.rowcount or 0
+        return len(candidates)
 
     def retire_exhausted(self) -> int:
         stmt = (

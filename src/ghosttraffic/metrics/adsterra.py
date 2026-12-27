@@ -15,8 +15,23 @@ BASE_URL = "https://api3.adsterratools.com/publisher"
 
 
 class AdsterraClient:
-    def __init__(self, api_key: str | None = None) -> None:
-        self.api_key = api_key or os.environ.get("ADSTERRA_API_KEY") or ""
+    def __init__(self, api_key: str | None = None,
+                 tenant: str | None = None) -> None:
+        # v0.12.109 — per-tenant key lookup for multi-publisher
+        # support. ADSTERRA_API_KEY_<TENANT_UPPER> wins over the
+        # shared ADSTERRA_API_KEY fallback. Lets chef attach multiple
+        # Adsterra accounts and route campaigns to different ones.
+        if api_key:
+            self.api_key = api_key
+        elif tenant:
+            key = (f"ADSTERRA_API_KEY_"
+                    f"{tenant.strip().upper().replace('-', '_')}")
+            self.api_key = (os.environ.get(key)
+                             or os.environ.get("ADSTERRA_API_KEY")
+                             or "")
+        else:
+            self.api_key = os.environ.get("ADSTERRA_API_KEY") or ""
+        self.tenant = tenant
         self._c = httpx.Client(
             base_url=BASE_URL,
             headers={"X-API-Key": self.api_key} if self.api_key else {},

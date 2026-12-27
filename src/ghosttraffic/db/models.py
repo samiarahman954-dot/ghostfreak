@@ -158,6 +158,10 @@ class Profile(Base):
 
     session_count: Mapped[int] = mapped_column(Integer, default=0)
     health_score: Mapped[float] = mapped_column(Float, default=1.0)
+    # v0.12.109 — one-shot flag: has nursery_warmup built the site-
+    # history cookie jar yet? False on fresh profiles; worker runs
+    # warm_nursery_history on first session and flips to True.
+    cookie_jar_seeded: Mapped[bool] = mapped_column(Boolean, default=False)
 
     locked_by: Mapped[str | None] = mapped_column(String(64))
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -244,6 +248,11 @@ class CampaignState(Base):
     today_revenue: Mapped[float] = mapped_column(Float, default=0.0)
     counter_date: Mapped[str | None] = mapped_column(String(10))
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    # v0.12.109 — tracks consecutive block-page / challenge failures
+    # specifically (not all failures). Reset to 0 on any non-block
+    # failure; when it crosses campaign.backup_promote_threshold, the
+    # first backup_target_url is promoted to primary.
+    consecutive_block_hits: Mapped[int] = mapped_column(Integer, default=0)
     cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

@@ -91,6 +91,39 @@ async def _lifespan(_: FastAPI):
                 detail={"url": "set via DATABASE_URL env"})
         except Exception:
             pass
+    # v0.12.109 — orphaned-session recovery. Any ProfileSession row with
+    # started_at > 1h ago and no ended_at was mid-flight when the backend
+    # crashed or the container died. Close them out as "orphaned" so
+    # preflight counters, daily caps, and profile locks don't double-
+    # count them forever. Also release any stuck Profile.locked_until
+    # that's older than 2h (session holder is long gone).
+    try:
+        from ghosttraffic.db.session import db_session
+        from ghosttraffic.db.models import ProfileSession, Profile
+        from sqlalchemy import update as _upd, and_, or_
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        orphan_cut = now - timedelta(hours=1)
+        lock_cut = now - timedelta(hours=2)
+        with db_session() as _s:
+            r1 = _s.execute(
+                _upd(ProfileSession)
+                .where(and_(ProfileSession.ended_at.is_(None),
+                            ProfileSession.started_at < orphan_cut))
+                .values(ended_at=now, outcome="orphaned",
+                         error_reason="recovered_on_startup")
+            )
+            r2 = _s.execute(
+                _upd(Profile)
+                .where(Profile.locked_until < lock_cut)
+                .values(locked_by=None, locked_until=None)
+            )
+            if (r1.rowcount or r2.rowcount):
+                log.info("startup recovery: %d orphan sessions, "
+                          "%d stuck locks released",
+                          r1.rowcount or 0, r2.rowcount or 0)
+    except Exception as e:
+        log.warning("orphan recovery skipped: %r", e)
     _ensure_playwright_chromium()
     # Cron runner — maintenance jobs so chef never has to click Housekeep,
     # Guard Sweep, or trigger a DB backup. Jobs register themselves and the

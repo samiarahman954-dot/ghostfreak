@@ -11,6 +11,14 @@ class Campaign(BaseModel):
     # 0.3.0: multi-URL rotation — target_url is kept as the primary, these
     # are added to the rotation pool when non-empty.
     target_urls_extra: list[str] = Field(default_factory=list)
+    # v0.12.109 — backup targets. When the primary target_url hits a
+    # block-page (DataDome, PerimeterX, Cloudflare blocked, Akamai
+    # bot-wall) three times consecutively, the runner auto-promotes
+    # the first backup to primary and keeps going. Prevents one burnt
+    # site from killing the whole campaign.
+    backup_target_urls: list[str] = Field(default_factory=list)
+    # Consecutive block-page hits before auto-promotion (0 disables).
+    backup_promote_threshold: int = 3
 
     smartlink_selector: str | None = None
     smartlink_url: str | None = None
@@ -55,6 +63,13 @@ class Campaign(BaseModel):
         default_factory=lambda: list(range(6, 24))
     )
     adsterra_placement_ids: list[str] = Field(default_factory=list)
+    # v0.12.109 — multi-publisher support. Tag each campaign with which
+    # Adsterra publisher account it belongs to; AdsterraClient looks up
+    # the per-tenant API key at ADSTERRA_API_KEY_{TENANT_UPPER} and
+    # falls back to the shared ADSTERRA_API_KEY when unset. Lets chef
+    # run 3-5 publisher accounts in parallel, swap tenant when one
+    # goes into quality review without downtime on the others.
+    publisher_tenant: str | None = None
 
     # 0.3.0: budget caps
     daily_session_cap: int | None = None       # hard daily stop

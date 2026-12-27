@@ -360,8 +360,18 @@ def context_options(profile: Profile, lease: ProxyLease | None,
     # deflate, br, zstd. Chromium's default usually matches, but
     # setting them explicitly removes variance across playwright
     # versions and makes the fingerprint identical to real Chrome 131.
+    # v0.12.109 — invariant: the Accept-Language HEADER order must match
+    # navigator.languages order exactly. If profile.accept_language was
+    # cached from an older languages list (migration, UI edit), the
+    # header could contradict the JS exposure — a classic cross-layer
+    # inconsistency that FingerprintJS, IPQS and HUMAN probe for.
+    # Rebuild from the current languages list every context creation.
+    from ghosttraffic.profiles.datasets.locales import build_accept_language
+    _al = (build_accept_language(profile.languages)
+            if profile.languages else (profile.accept_language
+                                        or "en-US,en;q=0.9"))
     headers = {
-        "Accept-Language":  profile.accept_language,
+        "Accept-Language":  _al,
         "Accept-Encoding":  "gzip, deflate, br, zstd",
     }
     headers.update(client_hints_headers(profile))

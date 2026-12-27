@@ -364,6 +364,27 @@ class Worker:
                 profile, lease, allow_hosts=allow_hosts
             ) as sess:
                 actor = Actor(sess)
+                # v0.12.109 — one-shot nursery warmup on first-ever
+                # session of a fresh profile. Builds 5-8 site cookie
+                # history so profile looks organic-aged to
+                # FingerprintJS Pro's visitor-DB cross-check. ~2 min
+                # amortized across the profile's whole lifetime.
+                if not getattr(profile, "cookie_jar_seeded", False):
+                    try:
+                        from ghosttraffic.journeys.trust_warmup import (
+                            warm_nursery_history,
+                        )
+                        visited = await warm_nursery_history(actor)
+                        if visited > 0:
+                            with db_session() as _s:
+                                from sqlalchemy import update as _upd
+                                _s.execute(
+                                    _upd(Profile)
+                                    .where(Profile.id == pid)
+                                    .values(cookie_jar_seeded=True)
+                                )
+                    except Exception as _e:
+                        log.info("nursery warmup skipped: %r", _e)
                 runner = JourneyRunner(
                     campaign=camp, trace=trace,
                     worker_id=self.id,
@@ -524,6 +545,39 @@ class Worker:
             st = MetricsStore(s).get_state(campaign_id)
             _reset_counters_if_new_day(st)
             st.consecutive_failures += 1
+            # v0.12.109 — block-page auto-rotation. Reasons like
+            # "block_page", "challenge_timeout", "turnstile_unsolved",
+            # "akamai_sensor" indicate the current target host is burnt
+            # for chef's pool. Auto-promote first backup_target_url to
+            # primary once the threshold hits. Prevents one burnt site
+            # from killing the whole campaign.
+            _BLOCK_REASONS = (
+                "block_page", "challenge", "turnstile", "hcaptcha",
+                "akamai", "datadome", "perimeterx", "cloudflare_block",
+            )
+            is_block = any(r in reason.lower() for r in _BLOCK_REASONS)
+            promote_at = getattr(camp, "backup_promote_threshold", 3)
+            if is_block and promote_at > 0:
+                st.consecutive_block_hits = (
+                    getattr(st, "consecutive_block_hits", 0) or 0
+                ) + 1
+                if st.consecutive_block_hits >= promote_at:
+                    try:
+                        from ghosttraffic.campaigns.store import CampaignStore
+                        old, new = CampaignStore().promote_backup_target(
+                            campaign_id
+                        )
+                        if new:
+                            st.consecutive_block_hits = 0
+                            await alert_sink.emit(
+                                "backup_promoted", campaign_id,
+                                f"{promote_at} straight block pages on "
+                                f"{old} — promoted backup → {new}",
+                            )
+                    except Exception as _e:
+                        log.warning("backup promote failed: %r", _e)
+            elif not is_block:
+                st.consecutive_block_hits = 0
             if st.consecutive_failures >= camp.cooldown_fail_threshold:
                 st.cooldown_until = (
                     datetime.now(timezone.utc)
