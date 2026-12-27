@@ -37,10 +37,25 @@ class GeneratorCfg(BaseModel):
     desktop_browsers: dict[str, float] = Field(
         default_factory=lambda: dict(DEFAULT_DESKTOP_BROWSERS)
     )
-    nursery_days: int = 7
-    max_sessions_per_day: int = 2
-    rest_hours_between_sessions: int = 8
-    retire_after_sessions: int = 90
+    # v0.12.108 — nursery 7 → 30 days. FingerprintJS Pro / cross-site
+    # visitor DBs tag "profile age" as a feature. A 7-day-old cookie
+    # jar + browser history + storage estimate reads as "just-installed
+    # browser" to those DBs → low trust → ad network downgrades the
+    # impression. 30 days gets a profile into "regular visitor" range.
+    nursery_days: int = 30
+    # v0.12.108 — 2 → 1 session/day while in nursery. Real new users
+    # don't visit the same niche blog daily; one session/day during
+    # warm-up keeps the "habit formation" pattern believable.
+    max_sessions_per_day: int = 1
+    # v0.12.108 — 8 → 18 hours rest. Human users don't visit the same
+    # single blog twice in the same workday. Keeps intra-day frequency
+    # inside organic range.
+    rest_hours_between_sessions: int = 18
+    # v0.12.108 — retire sooner. 90 sessions on one fingerprint is a
+    # 3-year visitor pattern compressed into weeks; by session 50 the
+    # fingerprint is already in cross-site DBs with 50+ visit entries
+    # → unusual visitor density → flag. 40 retires before that point.
+    retire_after_sessions: int = 40
 
 
 class VaultCfg(BaseModel):

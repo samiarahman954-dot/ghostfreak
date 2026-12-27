@@ -259,6 +259,44 @@ class Worker:
                 await self._register_failure(job.campaign_id, camp,
                                              reason="proxy_unavailable")
                 return False
+        # v0.12.108 — IP / profile-geo consistency gate. A proxy pool
+        # occasionally serves a territory IP (AS/GU/PR under "US" plan)
+        # or an off-plan country entirely. If the IP's actual country
+        # doesn't match the profile's geo_country / timezone, the
+        # session is a loud bot signal — profile claims America/New_York
+        # while IP geolocates to Pago Pago. Release the lease, mark
+        # the profile lightly unhealthy, drop the job.
+        if (lease is not None
+                and getattr(lease, "verified_country", None)
+                and profile.geo_country):
+            lease_c = str(lease.verified_country).upper()
+            prof_c = str(profile.geo_country).upper()
+            # Allow the known-benign US territory slips (same payout
+            # geo for Adsterra, same TZ family).
+            _US_TERRITORIES = {"AS", "GU", "PR", "VI", "MP"}
+            compatible = (
+                lease_c == prof_c
+                or (prof_c == "US" and lease_c in _US_TERRITORIES)
+            )
+            if not compatible:
+                log.warning(
+                    "geo gate: dropping session — profile=%s "
+                    "proxy_ip_country=%s (profile_country=%s); "
+                    "would emit TZ↔IP mismatch",
+                    profile.label, lease_c, prof_c,
+                )
+                try:
+                    self.router.release(lease, success=False)
+                except Exception:
+                    pass
+                with db_session() as s:
+                    ProfileVault(s).release(pid, success=False)
+                await self._register_failure(
+                    job.campaign_id, camp,
+                    reason=f"geo_mismatch:{lease_c}!={prof_c}",
+                )
+                return False
+
         # Allocate the session id BEFORE logging so the "session[xxxxx]"
         # line in Logs matches the trace folder + DB row ids. Previously
         # this logged the profile id instead, so clicking a line in Logs

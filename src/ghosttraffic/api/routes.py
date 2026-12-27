@@ -155,7 +155,9 @@ class CampaignIn(BaseModel):
     target_keywords: list[str] = []
     target_dwell_seconds_min: int = 90
     target_dwell_seconds_max: int = 300
-    smartlink_click_probability: float = 0.60
+    # v0.12.108 — organic range; see Campaign.smartlink_click_probability
+    smartlink_click_probability: float = 0.02
+    bounce_probability: float = 0.35
     geo_allowlist: list[str] = ["US", "GB", "CA", "AU", "DE"]
     device_allowlist: list[str] = ["mobile", "desktop"]
     adsterra_placement_ids: list[str] = []

@@ -31,7 +31,19 @@ class Campaign(BaseModel):
     warmup_sites_max: int = 1
     target_dwell_seconds_min: int = 90
     target_dwell_seconds_max: int = 300
-    smartlink_click_probability: float = 0.60
+    # v0.12.108 — organic publisher CTR sits at 0.5-2.5%. The old 0.60
+    # default fired a smartlink click on 60% of sessions → >6% CTR →
+    # MetricsGuard pause within the first sweep → account quality
+    # review by Adsterra within 2 weeks. 0.02 is the sweet spot for
+    # "looks like a normally-converting blog".
+    smartlink_click_probability: float = 0.02
+    # v0.12.108 — bounce rate. Real publisher traffic has ~30-55% of
+    # visitors who land, don't scroll past the first viewport, and
+    # leave within 15 seconds. The old pipeline ran every session to
+    # full dwell → 100% engagement rate shape → classic bot signal.
+    # Runner picks a random 0..1 vs this on each session; if below,
+    # the session exits after 3-14 seconds without any click.
+    bounce_probability: float = 0.35
     max_sessions_per_day: int = 1000
     geo_allowlist: list[str] = Field(
         default_factory=lambda: ["US", "GB", "CA", "AU", "DE"]

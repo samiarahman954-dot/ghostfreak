@@ -48,11 +48,18 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
     # Prevents chef from accidentally queuing 50k and OOMing the
     # planner. At 2000/campaign/day, 1 machine can keep up.
     import os
-    hard_cap = int(os.environ.get("GT_DAILY_HARD_CAP", "2000"))
+    # v0.12.108 — hard cap lowered 2000 → 500. 2000/day on a single
+    # mid-tier Adsterra publisher is 10-20× natural traffic volume. The
+    # ratio anomaly alone triggers Adsterra's capacity-planning flag
+    # before any fingerprint or behavior check. 500/day sits around
+    # 2-4× most publishers' baseline — still noticeable but inside the
+    # noise floor of a "going viral" week.
+    hard_cap = int(os.environ.get("GT_DAILY_HARD_CAP", "500"))
     if target_sessions > hard_cap:
         log.warning(
             "plan_day: target_sessions=%d exceeds hard cap=%d — clamping. "
-            "Set GT_DAILY_HARD_CAP env to raise, or use multiple machines.",
+            "Set GT_DAILY_HARD_CAP env to raise (NOT RECOMMENDED — read "
+            "docs/PRODUCTION_READINESS.md on volume anomaly detection).",
             target_sessions, hard_cap)
         target_sessions = hard_cap
     rng = rng or random.Random()

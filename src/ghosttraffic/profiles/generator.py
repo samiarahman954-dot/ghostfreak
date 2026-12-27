@@ -40,14 +40,91 @@ from ghosttraffic.profiles.datasets.user_agents import (
 from ghosttraffic.profiles.schema import ProfileBlueprint
 
 
+# v0.12.108 — joint-distribution guard. Rejects fingerprints whose
+# (os × browser × gpu × fonts × timezone × device_type) combination
+# would read as impossible to FingerprintJS Pro / ClientJS / cross-site
+# visitor DBs. Caught at generation; impossible profiles are discarded
+# and regenerated (up to _MAX_REGEN_TRIES per profile).
+_MAX_REGEN_TRIES = 8
+
+
+def _is_impossible_profile(bp) -> tuple[bool, str]:
+    """Return (impossible, reason). Reason is only set if impossible."""
+    os_fam = str(getattr(bp.os_family, "value", bp.os_family)).lower()
+    browser = str(getattr(bp.browser, "value", bp.browser)).lower()
+    gpu = (bp.gpu_vendor or "").lower() + " " + (bp.gpu_renderer or "").lower()
+    device = str(getattr(bp.device_type, "value", bp.device_type)).lower()
+    ua = (bp.user_agent or "")
+    tz = bp.timezone or ""
+
+    # iOS Safari must have Apple GPU strings
+    if os_fam == "ios" and "apple" not in gpu and "powervr" not in gpu:
+        return True, f"ios without Apple/PowerVR GPU: {gpu!r}"
+    # Mac Safari must have Apple GPU
+    if os_fam == "macos" and browser == "safari" and "apple" not in gpu and "amd" not in gpu and "intel" not in gpu:
+        return True, f"macOS Safari with non-Apple/AMD/Intel GPU: {gpu!r}"
+    # Android device with Intel/AMD/NVIDIA desktop GPU = impossible
+    if os_fam == "android" and any(x in gpu for x in ("nvidia", "radeon", "intel(r)")):
+        return True, f"android with desktop GPU: {gpu!r}"
+    # Windows UA with Apple GPU = impossible
+    if os_fam == "windows" and "apple" in gpu:
+        return True, f"windows with Apple GPU: {gpu!r}"
+    # Mobile device_type must have touch_points > 0
+    if device == "mobile" and (bp.touch_points or 0) < 1:
+        return True, "mobile device with touch_points=0"
+    # Desktop device must have touch_points == 0 (ignore convertibles)
+    if device == "desktop" and (bp.touch_points or 0) > 0:
+        return True, f"desktop with touch_points={bp.touch_points}"
+    # Safari UA with Chrome in UA string or vice-versa
+    if browser == "safari" and "Chrome/" in ua and "CriOS" not in ua:
+        return True, "Safari browser tag but Chrome/ in UA"
+    if browser == "chrome" and "Safari/" in ua and "Chrome/" not in ua:
+        return True, "Chrome browser tag but Safari-only UA"
+    # Timezone / country gross mismatch (not exhaustive but catches the obvious)
+    _TZ_COUNTRY_HINT = {
+        "America/": {"US", "CA", "MX", "BR", "AR", "CL", "CO", "PE"},
+        "Europe/":  {"GB", "DE", "FR", "ES", "IT", "NL", "PL", "SE", "NO", "FI", "DK", "CH", "AT", "BE", "IE", "PT", "CZ", "HU", "RO", "GR", "RU"},
+        "Asia/":    {"IN", "JP", "KR", "CN", "SG", "HK", "TW", "TH", "VN", "MY", "ID", "PH", "AE", "SA", "IL", "TR", "RU"},
+        "Africa/":  {"ZA", "NG", "EG", "KE", "MA"},
+        "Australia/": {"AU", "NZ"},
+        "Pacific/": {"AU", "NZ", "US"},
+    }
+    for prefix, oks in _TZ_COUNTRY_HINT.items():
+        if tz.startswith(prefix) and bp.geo_country and bp.geo_country not in oks:
+            return True, f"tz={tz} inconsistent with country={bp.geo_country}"
+    return False, ""
+
+
 class ProfileGenerator:
     def __init__(self, seed: int | None = None) -> None:
         self._rng = random.Random(seed)
         self._cfg = settings.generator
+        self._rejected = 0
 
     def generate_many(self, count: int | None = None) -> list[ProfileBlueprint]:
         n = count or self._cfg.total_profiles
-        return [self.generate_one() for _ in range(n)]
+        out: list[ProfileBlueprint] = []
+        while len(out) < n:
+            bp = self.generate_one()
+            # Validate the full joint distribution; regenerate on impossible.
+            impossible, reason = _is_impossible_profile(bp)
+            if impossible:
+                self._rejected += 1
+                # Hard safety stop: if we've rejected 3× what we want,
+                # something in the pool weights is misconfigured —
+                # surface a log but keep shipping what we have.
+                if self._rejected > n * 3:
+                    import logging as _l
+                    _l.getLogger(__name__).warning(
+                        "profile_generator: rejected %d profiles for "
+                        "impossible joint dist (last reason: %s). "
+                        "Shipping %d/%d.",
+                        self._rejected, reason, len(out), n,
+                    )
+                    break
+                continue
+            out.append(bp)
+        return out
 
     def generate_one(self) -> ProfileBlueprint:
         device_type = self._pick_weighted({

@@ -56,6 +56,10 @@ _SECRET_KEYS = {
     "GT_POSTBACK_SECRET", "GT_STATE_KEY",
     "SLACK_ALERT_WEBHOOK_URL", "DISCORD_ALERT_WEBHOOK_URL",
     "TELEGRAM_BOT_TOKEN", "ALERT_WEBHOOK_URL",
+    # v0.12.108 — challenge solver keys. Without at least one of
+    # these, any Cloudflare Turnstile / hCaptcha / Akamai bot page
+    # ends the session with zero impression.
+    "GT_CAPSOLVER_API_KEY", "GT_2CAPTCHA_API_KEY",
 }
 
 _KNOWN_KEYS = [
@@ -74,6 +78,11 @@ _KNOWN_KEYS = [
     "ALERT_WEBHOOK_URL",
     # Postback
     "GT_POSTBACK_SECRET",
+    # v0.12.108 — Challenge solver provider keys. Either one is enough;
+    # set one to defeat Cloudflare Turnstile / hCaptcha / Akamai bot
+    # pages. Without a key, any challenge kills the session.
+    "GT_CAPSOLVER_API_KEY",
+    "GT_2CAPTCHA_API_KEY",
     # Runtime flags (non-secret)
     "GT_RAM_MODE", "GT_RESOURCE_BLOCK_MODE",
     "GT_CURL_IMPERSONATE_FLAVOR",

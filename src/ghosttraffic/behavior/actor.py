@@ -86,6 +86,44 @@ class Actor:
             await self.page.mouse.move(px + jx, py + jy)
             # ~16ms per step — browser rAF cadence
             await self.page.wait_for_timeout(self.rng.uniform(10, 22))
+
+        # v0.12.108 — micro-overshoot + correction. Bezier paths end
+        # EXACTLY on target; real human hands pass the target by 2-8px
+        # on 25-35% of movements, then correct back in a shorter arc.
+        # Modern biometric ML (HUMAN BotDefender, Castle) flags "always
+        # lands exactly" as synthetic. This fires on ~30% of moves.
+        if self.rng.random() < 0.30 and not self.is_mobile:
+            overshoot_mag = self.rng.uniform(2.0, 8.0)
+            # overshoot in the current movement direction
+            vx = tx - (self.cursor.x if path else tx)
+            vy = ty - (self.cursor.y if path else ty)
+            vmag = (vx * vx + vy * vy) ** 0.5
+            if vmag > 0.5:
+                ox = tx + (vx / vmag) * overshoot_mag
+                oy = ty + (vy / vmag) * overshoot_mag
+                # one quick step to the overshoot point
+                await self.page.mouse.move(ox, oy)
+                await self.page.wait_for_timeout(self.rng.uniform(30, 80))
+                # correction back to the real target in 2-3 small steps
+                corr_steps = self.rng.randint(2, 3)
+                for i in range(1, corr_steps + 1):
+                    t = i / corr_steps
+                    cx = ox + (tx - ox) * t
+                    cy = oy + (ty - oy) * t
+                    await self.page.mouse.move(cx, cy)
+                    await self.page.wait_for_timeout(self.rng.uniform(12, 24))
+
+        # v0.12.108 — direction micro-reversal on ~12% of moves. Real
+        # cursor paths have brief backtracks ("wait, where was I going")
+        # that purely-ballistic Bezier paths never show.
+        elif self.rng.random() < 0.12 and not self.is_mobile and path:
+            back_x = tx - (tx - path[0][0]) * self.rng.uniform(0.04, 0.09)
+            back_y = ty - (ty - path[0][1]) * self.rng.uniform(0.04, 0.09)
+            await self.page.mouse.move(back_x, back_y)
+            await self.page.wait_for_timeout(self.rng.uniform(60, 180))
+            await self.page.mouse.move(tx, ty)
+            await self.page.wait_for_timeout(self.rng.uniform(20, 50))
+
         # occasional pause before the click
         if self.rng.random() < 0.35:
             await self.page.wait_for_timeout(micro_pause_ms(self.rng))
