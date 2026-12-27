@@ -7,11 +7,17 @@ def test_mode_off_has_nothing():
     assert MODES["off"] == set()
 
 
-def test_balanced_blocks_images_media_fonts():
-    assert "image" in MODES["balanced"]
+def test_balanced_blocks_media_and_fonts():
+    # v0.12.107 — images REMOVED from balanced (ads are images; blocking
+    # them kills ad fills). Balanced now drops only media + fonts.
+    assert "image" not in MODES["balanced"]
     assert "media" in MODES["balanced"]
     assert "font" in MODES["balanced"]
-    assert "stylesheet" not in MODES["balanced"]   # keep CSS on
+    assert "stylesheet" not in MODES["balanced"]
+
+
+def test_ad_safe_mode_blocks_only_media():
+    assert MODES["ad_safe"] == {"media"}
 
 
 def test_aggressive_blocks_stylesheets_too():
