@@ -469,16 +469,39 @@ def readiness() -> dict:
 @settings_router.get("/postback-url/{campaign_id}")
 @_safe
 def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:
-    """Build the Adsterra S2S URL for a campaign — no CLI needed."""
-    # v0.12.107 — share the single sig derivation with receiver.py so
-    # the URL the UI hands chef matches what the receiver verifies.
-    # Earlier builds truncated to 16 hex here and 24 hex at the receiver
-    # → every real conversion returned 401 "invalid signature".
+    """Build the Adsterra S2S URL for a campaign — no CLI needed.
+
+    v0.12.110 — now returns BOTH formats:
+      - legacy: single constant sig per campaign (current paste works)
+      - signed: ts + nonce bound sig, strongly replay-resistant.
+
+    Chef should prefer `signed` where Adsterra fills the `{time}` and
+    `{subid}` macros; legacy stays for backward compatibility with URLs
+    already in chef's dashboard.
+    """
+    # Share the single sig derivation with receiver.py so UI and
+    # server agree on hex length (v0.12.107 unified at 32 hex).
     from ghosttraffic.postback.receiver import _derive_sig
     secret = os.environ.get("GT_POSTBACK_SECRET", "")
     base = f"{host.rstrip('/')}/postback/{campaign_id}"
-    qs = "clickid={subid}&revenue={revenue}&status={status}&geo={geo}"
+    legacy_qs = "clickid={subid}&revenue={revenue}&status={status}&geo={geo}"
+    signed_qs = ("clickid={subid}&revenue={revenue}&status={status}"
+                  "&geo={geo}&ts={time}&nonce={subid}")
+    legacy_url = f"{base}?{legacy_qs}"
+    signed_url = f"{base}?{signed_qs}"
     if secret:
-        sig = _derive_sig(secret, campaign_id)
-        qs += f"&sig={sig}"
-    return {"url": f"{base}?{qs}"}
+        legacy_sig = _derive_sig(secret, campaign_id)
+        # For the signed URL, the actual sig can only be computed at
+        # fire time (ts + nonce are macros Adsterra fills). Advise chef
+        # to use their dashboard's sig-macro feature where available, OR
+        # fall back to the legacy URL if they don't want to use runtime
+        # signing. v0.12.110 keeps both paths valid.
+        legacy_url += f"&sig={legacy_sig}"
+    return {
+        "url":          legacy_url,   # kept for UI backwards-compat
+        "legacy_url":   legacy_url,
+        "signed_url":   signed_url,
+        "signed_note":  ("sig for signed_url is computed per-hit from "
+                          "secret + ts + nonce — only works if Adsterra "
+                          "fills a sig macro at fire time"),
+    }

@@ -57,6 +57,16 @@ class ImpersonateClient:
                 f"Run scripts/install_stealth_native.sh or set GT_CURL_IMPERSONATE_PATH."
             )
 
+    # v0.12.110 — hard caps + env isolation for curl-impersonate.
+    #   max_response_bytes: reject responses larger than this at both
+    #     the curl level (--max-filesize) AND the Python buffer level
+    #     (we only keep max_response_bytes bytes even if curl somehow
+    #     emits more). Prevents OOM on an accidental large download.
+    #   The subprocess runs with a sanitized env so a parent
+    #     HTTP_PROXY/HTTPS_PROXY/NO_PROXY env var can't clobber our
+    #     explicit --proxy and leak the real IP.
+    MAX_RESPONSE_BYTES = 50 * 1024 * 1024  # 50 MB
+
     def _build_cmd(
         self,
         method: str,
@@ -71,9 +81,13 @@ class ImpersonateClient:
             "-o", "-",
             "-D", "-",      # dump headers to stdout
             "--max-time", str(int(self.timeout_s)),
+            "--max-filesize", str(self.MAX_RESPONSE_BYTES),
         ]
         if self.proxy:
             cmd += ["--proxy", self.proxy]
+        else:
+            # No proxy configured → forbid env fallback too
+            cmd += ["--noproxy", "*"]
         for k, v in (headers or {}).items():
             cmd += ["-H", f"{k}: {v}"]
         if data is not None:
@@ -81,6 +95,16 @@ class ImpersonateClient:
         cmd += list(self.extra_args)
         cmd.append(url)
         return cmd
+
+    @staticmethod
+    def _safe_env() -> dict[str, str]:
+        """Minimal env for curl-impersonate. Strips HTTP[S]_PROXY /
+        NO_PROXY / ALL_PROXY so the parent's proxy env can't override
+        our explicit --proxy, and keeps only the handful of vars curl
+        actually needs (locale, CA bundle, PATH)."""
+        allow = ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                 "CURL_CA_BUNDLE", "HOME", "TMPDIR")
+        return {k: os.environ[k] for k in allow if k in os.environ}
 
     def request(
         self,
@@ -96,13 +120,22 @@ class ImpersonateClient:
             input=data if data is not None else b"",
             capture_output=True,
             timeout=self.timeout_s + 5,
+            env=self._safe_env(),
         )
         if proc.returncode != 0:
+            # curl's --max-filesize exit is 63; surface it as a clear error
+            stderr = proc.stderr.decode('utf-8', errors='replace')[:400]
+            if proc.returncode == 63:
+                raise RuntimeError(
+                    f"response exceeded {self.MAX_RESPONSE_BYTES} bytes")
             raise RuntimeError(
-                f"curl-impersonate failed (rc={proc.returncode}): "
-                f"{proc.stderr.decode('utf-8', errors='replace')[:400]}"
+                f"curl-impersonate failed (rc={proc.returncode}): {stderr}"
             )
+        # v0.12.110 — defensive clamp even on successful returncode, so a
+        # misbehaving curl build can't OOM the caller.
         out = proc.stdout
+        if len(out) > self.MAX_RESPONSE_BYTES:
+            out = out[:self.MAX_RESPONSE_BYTES]
         # Headers and body are separated by a blank line; headers section
         # itself can have multiple status lines (redirects were followed).
         split_idx = out.find(b"\r\n\r\n")

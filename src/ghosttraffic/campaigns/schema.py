@@ -70,6 +70,11 @@ class Campaign(BaseModel):
     # run 3-5 publisher accounts in parallel, swap tenant when one
     # goes into quality review without downtime on the others.
     publisher_tenant: str | None = None
+    # v0.12.110 — niche for traffic-curve selection. Picks the realistic
+    # hour-of-day shape for the campaign's content category. One of:
+    # generic, gaming, finance, news, entertainment, shopping, adult.
+    # Default "generic" keeps the legacy blog curve.
+    niche: str = "generic"
 
     # 0.3.0: budget caps
     daily_session_cap: int | None = None       # hard daily stop

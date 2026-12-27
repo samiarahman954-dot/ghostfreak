@@ -125,8 +125,21 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
         for g in geos[:rem]:
             per_geo[g] += 1
 
+    # v0.12.110 — apply weekday audience factor. Real blog/entertainment
+    # traffic drops to ~65% on weekends; running the same count every
+    # day of the week is a loud detection signal. WEEKDAY_FACTOR was
+    # defined in v0.12.58 but never consumed — this closes that loop.
+    from ghosttraffic.scheduler.curve import WEEKDAY_FACTOR
+    weekday_scale = WEEKDAY_FACTOR[date.weekday()]
+
     jobs: list[dict] = []
     for geo, n in per_geo.items():
+        if n <= 0:
+            continue
+        # Scale per-geo session count by weekday factor. Round to
+        # nearest int; small geos may fall to 0 on weekends — that's
+        # realistic, a real blog loses tail-geo traffic first.
+        n = max(0, int(round(n * weekday_scale)))
         if n <= 0:
             continue
         offset_hours = _resolve_offset_hours(GEO_TZ.get(geo, "UTC"), date)
@@ -134,8 +147,12 @@ def plan_day(campaign: Campaign, *, target_sessions: int,
         # per day of the week, breaking any fixed-shape signature a
         # detector might learn.
         from ghosttraffic.scheduler.curve import shape_for_date
+        # v0.12.110 — pass the campaign's niche so finance / gaming /
+        # news / entertainment sites get realistic hour shapes instead
+        # of the generic blog curve.
+        niche = getattr(campaign, "niche", None) or "generic"
         hourly = hourly_weights_utc(n, offset_hours,
-                                      shape=shape_for_date(date))
+                                      shape=shape_for_date(date, niche))
         for utc_hour, count in hourly.items():
             if count <= 0:
                 continue
