@@ -9,12 +9,115 @@ from ghosttraffic.proxies.models import ProxyLease
 from ghosttraffic.stealth_native import chromium_is_patched, patched_chromium_path
 
 
+# v0.12.106.1 — HOTFIX for Adsterra bot grading / empty ad slots.
+#
+# ROOT CAUSE (why ads were not rendering on v0.12.106 and earlier):
+#
+# Chromium's command-line parser (base::CommandLine) stores switches in a
+# map keyed by switch name. A SECOND `--disable-features=X,Y` on the same
+# command line OVERWRITES the first — only the LAST occurrence survives.
+# Playwright/patchright pass our args list verbatim, so the exact same
+# overwrite happens.
+#
+# v0.12.106 launcher passed FIVE separate `--disable-features=...` flags.
+# Only the last one actually took effect. Every earlier disable was
+# SILENTLY DROPPED, including:
+#
+#   - AutomationControlled      → navigator.webdriver tells still visible
+#   - IsolateOrigins,site-per-process → site isolation on → cross-origin
+#                                       ad iframes blocked from parent context
+#   - DnsOverHttps              → Chrome's DoH bypassed the proxy → real IP
+#                                 leaked into the DNS lookup every Adsterra
+#                                 impression triggers → mismatch = bot score
+#   - WebRtcHideLocalIpsWithMdns → WebRTC mDNS candidates exposed the real
+#                                  local IP → classic bot tell Adsterra grades on
+#   - UseDnsHttpsSvcb, ParallelDownloading
+#   - AsyncDns, NetworkPrediction → DNS prefetch leaks via local resolver
+#   - EnableIPv6ReachabilityCheck → IPv6 Happy-Eyeballs race hit Adsterra on
+#                                   the real dual-stack IP (SmartProxy is IPv4-only)
+#
+# Only the LAST block — MediaRouter + DialMediaRouteProvider +
+# SignedHTTPExchange + InterestFeedContentSuggestions — was ever applied.
+# Result: Adsterra saw proxy IP vs. real-IP DNS mismatch + WebRTC leak +
+# webdriver signal, graded every impression as non-human, returned no-fill.
+# Chef saw the grey "Advertisement" placeholder because the ad slot's
+# container rendered but the DSP returned zero creative.
+#
+# FIX: consolidate every `--disable-features=` into ONE entry per flag list,
+# so no overwrite can occur. The joined set is constructed from readable
+# per-group tuples so comments stay next to their features.
+#
+# Enforced by tests/test_v106_hotfix_feature_merge.py — launch_args() output
+# must contain at most ONE `--disable-features=` and at most ONE
+# `--enable-features=` flag.
+
+
+# ---- Disabled features (BASE) ------------------------------------------------
+# Every tuple below is a logically-grouped reason bundle; they're joined
+# into a single `--disable-features=` command-line entry at module load.
+
+# Automation / site-isolation tells. AutomationControlled is also disabled
+# at the blink layer via `--disable-blink-features=AutomationControlled`;
+# the features-layer disable below is what kills the fingerprintable JS
+# surface that site isolation + automation hook adds.
+_DF_AUTOMATION = ("IsolateOrigins", "site-per-process", "AutomationControlled")
+
+# Network-layer proxy leak plugs (v0.12.53). Each one has its own way of
+# bypassing the per-session proxy and exposing chef's real IP to Adsterra:
+#   - WebRtcHideLocalIpsWithMdns → removes .local mDNS candidate shape that
+#     some anti-bot graders flag; absence matches a real corp-network user.
+#   - DnsOverHttps / UseDnsHttpsSvcb → stops Chrome's built-in DoH from
+#     routing DNS around the HTTP CONNECT proxy; DNS now rides the same
+#     path as the request, so the DNS server only ever sees the proxy IP.
+#   - NetworkTimeServiceQuerying → kills periodic NTP-over-HTTPS probes.
+#   - ParallelDownloading → removes parallel-range request shape that only
+#     Chrome's download manager emits.
+#   - AsyncDns, NetworkPrediction → stop Chrome from pre-resolving link
+#     hovers via the local system resolver.
+_DF_NETWORK_LEAK_PLUG = (
+    "WebRtcHideLocalIpsWithMdns",
+    "DnsOverHttps",
+    "UseDnsHttpsSvcb",
+    "NetworkTimeServiceQuerying",
+    "ParallelDownloading",
+    "AsyncDns",
+    "NetworkPrediction",
+)
+
+# v0.12.53 cont. — disable the IPv6 reachability probe. SmartProxy and
+# IPRoyal residentials are IPv4-only; a dual-stack client leaks real IPv6
+# via Happy Eyeballs against sites with AAAA records (Adsterra does).
+_DF_IPV6 = ("EnableIPv6ReachabilityCheck",)
+
+# v0.12.59 — Chrome phone-home / telemetry endpoints that leak regardless
+# of the proxy. We DO NOT disable ad-related features here (Privacy Sandbox
+# APIs, click pings, NEL/report) — monetized sites feature-detect those and
+# refuse to serve ads when they are absent. See v0.12.100 commit msg.
+_DF_TELEMETRY = (
+    "MediaRouter",
+    "DialMediaRouteProvider",
+    "SignedHTTPExchange",
+    "InterestFeedContentSuggestions",
+)
+
+_DISABLE_FEATURES_BASE = ",".join(
+    _DF_AUTOMATION + _DF_NETWORK_LEAK_PLUG + _DF_IPV6 + _DF_TELEMETRY
+)
+
+# One `--enable-features=` entry. NetworkServiceInProcess was removed in
+# Chromium ~M95; keeping it is harmless (unknown features are ignored) but
+# noisy on stderr. NetworkService has been default-on since M80.
+_ENABLE_FEATURES_BASE = "NetworkService"
+
+
 CHROME_FLAGS_BASE = (
     "--disable-blink-features=AutomationControlled",
-    # v0.12.100 — do NOT disable the umbrella Chrome ad-APIs flag
-    # here; it killed ad delivery on monetized sites in earlier
-    # builds. Real Chrome 131 ships with it on by default.
-    "--disable-features=IsolateOrigins,site-per-process,AutomationControlled",
+    # v0.12.100 — do NOT disable the umbrella Chrome ad-APIs flag; it killed
+    # ad delivery on monetized sites in earlier builds. Real Chrome 131 ships
+    # with Privacy Sandbox APIs on by default, so Adsterra/Monetag/AdSense
+    # feature-detect them and refuse to serve when absent.
+    f"--disable-features={_DISABLE_FEATURES_BASE}",
+    f"--enable-features={_ENABLE_FEATURES_BASE}",
     "--no-default-browser-check",
     "--no-first-run",
     "--disable-dev-shm-usage",
@@ -30,71 +133,51 @@ CHROME_FLAGS_BASE = (
     "--force-color-profile=srgb",
     "--password-store=basic",
     "--use-mock-keychain",
-    "--enable-features=NetworkService,NetworkServiceInProcess",
     # Harden WebRTC against UDP IP leaks — forces TURN/relay only when any
     # relay is configured; without a relay the proxy's TCP/HTTP path wins.
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-    # v0.12.53: close remaining network-layer leaks.
-    #
-    # WebRtcHideLocalIpsWithMdns — Chrome hides local IPs behind .local
-    # mDNS names which some anti-bot graders still read as "WebRTC
-    # candidate present". Turning the feature off keeps the WebRTC
-    # candidate list empty-shaped and matches a real user on a
-    # corporate network where mDNS is blocked.
-    #
-    # DnsOverHttps — Chrome's built-in DoH bypasses the proxy for
-    # name resolution. Disabled → DNS goes through the proxy's CONNECT
-    # (same network path as the request) so the DNS server never sees
-    # chef's real IP.
-    #
-    # NetworkTimeServiceQuerying — periodic NTP-over-HTTPS probes that
-    # leak the real IP; not something a normal user triggers manually.
-    #
-    # NetworkServicePredictor + DnsPrefetch disable — stop Chrome from
-    # pre-resolving link hovers with the local resolver.
-    "--disable-features=WebRtcHideLocalIpsWithMdns,DnsOverHttps,"
-    "NetworkTimeServiceQuerying,UseDnsHttpsSvcb,ParallelDownloading",
+    # Belt-and-braces DoH disable at the dedicated switch too (the features
+    # entry above is the one Chrome actually reads, but this one costs nothing).
     "--disable-dns-over-https",
-    "--disable-features=AsyncDns,NetworkPrediction",
     # Prevent prefetch at the renderer level too.
     "--dns-prefetch-disable",
     # Force all requests (incl. DNS) through the SOCKS/HTTP proxy
-    # instead of bypassing for localhost-style names; the actual
-    # per-session proxy URL comes from the Playwright context.
+    # instead of bypassing for localhost-style names; the per-session proxy
+    # URL comes from the Playwright context.
     "--proxy-bypass-list=<-loopback>",
-    # Disable IPv6 at the network stack level. SmartProxy is IPv4-only
-    # and a dual-stack client can leak the real IPv6 via a parallel
-    # Happy-Eyeballs race.
-    "--disable-features=EnableIPv6ReachabilityCheck",
-    # v0.12.54: QUIC/HTTP3 handling. Modern Chrome has QUIC enabled
-    # by default. But QUIC ignores HTTP CONNECT proxies and goes
-    # direct → leaks real IP for sites that negotiate HTTP/3 (many
-    # Cloudflare-fronted sites now do). So we DISABLE QUIC here so
-    # all traffic falls back to TCP/HTTP/2 through the proxy. This
-    # is a controlled fingerprint trade: the alt-svc header will say
-    # "server supports h3" but client won't try it. Real users
-    # behind a corporate proxy show the same pattern — this matches,
-    # it's not a bot signal.
+    # v0.12.54 — QUIC/HTTP3 handling. QUIC ignores HTTP CONNECT proxies and
+    # goes direct → leaks real IP for sites that negotiate HTTP/3 (many
+    # Cloudflare-fronted sites now do). DISABLE so all traffic falls back to
+    # TCP/HTTP/2 through the proxy. Alt-svc header still advertises h3; the
+    # client just won't try it. Real users behind a corporate proxy show the
+    # same pattern.
     "--disable-quic",
-    # v0.12.59 — site-triggered reporting + Chrome phone-home closure.
-    # background-networking already catches Chrome's OWN uploads
-    # (crash, sync, component update, translate). We deliberately DO
-    # NOT disable ad-related features (Privacy Sandbox APIs, click
-    # pings, NEL/report) — chef runs this against monetized ad sites;
-    # disabling those APIs makes real Chrome != our Chrome and breaks
-    # ad delivery. Only non-ad telemetry we never need gets disabled
-    # here.
+    # Non-ad telemetry closure.
     "--safebrowsing-disable-auto-update",
     "--disable-component-update",
-    "--disable-features=MediaRouter,DialMediaRouteProvider,"
-    "SignedHTTPExchange,InterestFeedContentSuggestions",
+)
+
+# RAM-saver features list (disabled under GT_RAM_MODE=low / ram_lite=True).
+_DF_RAM_LITE = (
+    "TranslateUI",
+    "IPH",
+    "OptimizationGuideModelDownloading",
+    "OptimizationHintsFetching",
+    "OptimizationTargetPrediction",
+    "InterestFeedContentSuggestions",
+    "CalculateNativeWinOcclusion",
 )
 
 # RAM-saver flags, applied on top of CHROME_FLAGS_BASE when GT_RAM_MODE=low
 # (or explicit `ram_lite=True`). Each flag trades a small amount of fidelity
 # or feature surface for 40-120 MB per session; together they shave ~150-250
 # MB off a single Chromium.
+#
+# v0.12.106.1 — the `--disable-features=` entry has been REMOVED from this
+# tuple. Appending it alongside the base would overwrite the base disable
+# set (same Chromium map-overwrite bug). launch_args() now merges the two
+# feature lists into the single base entry.
 CHROME_FLAGS_RAM_LITE = (
     "--disable-gpu",                     # no GPU process (~60 MB)
     "--disable-software-rasterizer",
@@ -111,9 +194,6 @@ CHROME_FLAGS_RAM_LITE = (
     "--disable-background-networking",
     "--disable-client-side-phishing-detection",
     "--disable-domain-reliability",
-    "--disable-features=TranslateUI,IPH,OptimizationGuideModelDownloading,"
-    "OptimizationHintsFetching,OptimizationTargetPrediction,"
-    "InterestFeedContentSuggestions,CalculateNativeWinOcclusion",
     "--disable-ipc-flooding-protection",
     # Cap V8's old-space; 192 MB is enough for most ad pages and saves a
     # large tail-of-heap allocation.
@@ -132,6 +212,50 @@ def _ram_mode() -> str:
     return os.environ.get("GT_RAM_MODE", "auto").lower()
 
 
+def _merge_disable_features(args: list[str], extra: tuple[str, ...]) -> list[str]:
+    """Merge extra feature names into the single `--disable-features=` arg
+    already present in `args`. Preserves order, dedupes, returns a new list.
+
+    Callers must guarantee `args` contains exactly ONE `--disable-features=`
+    entry (that's how CHROME_FLAGS_BASE is constructed). If none is present,
+    one is appended at the end. If more than one is present, the function
+    raises — that's a drift from the single-entry invariant this fix enforces.
+    """
+    if not extra:
+        return list(args)
+    out: list[str] = []
+    df_indices: list[int] = []
+    for i, a in enumerate(args):
+        out.append(a)
+        if a.startswith("--disable-features="):
+            df_indices.append(i)
+    if len(df_indices) > 1:
+        raise RuntimeError(
+            "launcher invariant violated: multiple --disable-features= in args "
+            f"(indices {df_indices}). Chromium overwrites all but the last; "
+            "every --disable-features= must be merged into one entry."
+        )
+    extras_norm: list[str] = []
+    seen: set[str] = set()
+    for name in extra:
+        name = name.strip()
+        if name and name not in seen:
+            seen.add(name)
+            extras_norm.append(name)
+    if not df_indices:
+        out.append("--disable-features=" + ",".join(extras_norm))
+        return out
+    idx = df_indices[0]
+    existing_val = out[idx][len("--disable-features="):]
+    existing = [s for s in (x.strip() for x in existing_val.split(",")) if s]
+    merged: list[str] = []
+    for name in existing + extras_norm:
+        if name not in merged:
+            merged.append(name)
+    out[idx] = "--disable-features=" + ",".join(merged)
+    return out
+
+
 def launch_args(profile: Profile, ram_lite: bool | None = None) -> list[str]:
     args = list(CHROME_FLAGS_BASE)
     if ram_lite is None:
@@ -144,6 +268,13 @@ def launch_args(profile: Profile, ram_lite: bool | None = None) -> list[str]:
             if f not in existing:
                 args.append(f)
                 existing.add(f)
+        # v0.12.106.1 — fold RAM-lite's extra disabled features into the
+        # single base `--disable-features=` entry. Appending a second
+        # `--disable-features=` here would overwrite the base set when
+        # Chromium parses the command line (map-overwrite bug) and silently
+        # re-expose every anti-detection + proxy-leak-plug feature the base
+        # set is supposed to kill.
+        args = _merge_disable_features(args, _DF_RAM_LITE)
     args.append(f"--lang={profile.languages[0]}")
     if profile.device_type.value == "desktop":
         args.append(f"--window-size={profile.screen_width},{profile.screen_height}")
