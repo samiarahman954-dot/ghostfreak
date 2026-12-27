@@ -298,7 +298,33 @@ class Worker:
             # with headroom, kills the pathological case.
             session_timeout_s = int(
                 os.environ.get("GT_SESSION_TIMEOUT_S", "900"))
-            async with self.controller.session(profile, lease) as sess:
+            # Pass the campaign's target hostname + any extra target URLs
+            # to the browser session so the resource blocker lets THEIR
+            # assets through (images = ad creatives). Without this the
+            # blocker stubs images to 1x1 PNG and the ad slot renders
+            # as an empty grey "Advertisement" placeholder.
+            allow_hosts: list[str] = []
+            try:
+                from urllib.parse import urlparse as _up
+                if getattr(camp, "target_hostname", ""):
+                    allow_hosts.append(camp.target_hostname)
+                if getattr(camp, "target_url", ""):
+                    h = _up(camp.target_url).hostname or ""
+                    if h and h not in allow_hosts:
+                        allow_hosts.append(h)
+                for u in getattr(camp, "target_urls_extra", []) or []:
+                    h = _up(u).hostname or ""
+                    if h and h not in allow_hosts:
+                        allow_hosts.append(h)
+                if getattr(camp, "smartlink_url", ""):
+                    h = _up(camp.smartlink_url).hostname or ""
+                    if h and h not in allow_hosts:
+                        allow_hosts.append(h)
+            except Exception:
+                pass
+            async with self.controller.session(
+                profile, lease, allow_hosts=allow_hosts
+            ) as sess:
                 actor = Actor(sess)
                 runner = JourneyRunner(
                     campaign=camp, trace=trace,

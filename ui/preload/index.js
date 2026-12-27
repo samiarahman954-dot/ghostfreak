@@ -22,9 +22,13 @@ contextBridge.exposeInMainWorld('gt', {
     const p = await ipcRenderer.invoke('gt:port');
     return `http://127.0.0.1:${p}`;
   },
-  apiToken: readToken(),
-  // Reread the token on demand — the backend may have created it just as
-  // the UI was opening.
+  // v0.12.107 — apiToken is a GETTER (re-reads on every access) not a
+  // frozen value. Earlier builds captured the token file ONCE at
+  // preload time, so if the backend hadn't written it yet the renderer
+  // held an empty string forever and every call hit 401. The
+  // GT_SKIP_TOKEN_FOR_LOCALHOST env flag existed only to paper over
+  // this race — not needed now the token is read fresh.
+  get apiToken() { return readToken(); },
   rereadToken: () => readToken(),
   logs: () => ipcRenderer.invoke('gt:logs'),
 });

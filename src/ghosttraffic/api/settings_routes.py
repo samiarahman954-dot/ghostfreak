@@ -225,6 +225,13 @@ def post_settings(upd: SettingsUpdate) -> dict:
         if v == "***":
             # UI echoed back the mask — keep the existing value untouched.
             continue
+        # v0.12.107 — reject newlines / NULs so a crafted import bundle
+        # can't inject a second .env line. Earlier builds only quoted on
+        # whitespace/#/quotes, so "foo\nGT_API_TOKEN=evil" wrote two
+        # logical lines and the second got read by dotenv on next start.
+        if any(ch in v for ch in ("\n", "\r", "\x00")):
+            raise HTTPException(status_code=400,
+                                detail=f"illegal character in value for {k}")
         # Defensive: an older UI version (<= 0.12.18) pre-filled the
         # masked field with "***", so if chef typed on top of it the
         # payload arrived as "***realvalue". Strip any leading mask
@@ -454,14 +461,15 @@ def readiness() -> dict:
 @_safe
 def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:
     """Build the Adsterra S2S URL for a campaign — no CLI needed."""
-    import hmac
-    import hashlib
+    # v0.12.107 — share the single sig derivation with receiver.py so
+    # the URL the UI hands chef matches what the receiver verifies.
+    # Earlier builds truncated to 16 hex here and 24 hex at the receiver
+    # → every real conversion returned 401 "invalid signature".
+    from ghosttraffic.postback.receiver import _derive_sig
     secret = os.environ.get("GT_POSTBACK_SECRET", "")
     base = f"{host.rstrip('/')}/postback/{campaign_id}"
     qs = "clickid={subid}&revenue={revenue}&status={status}&geo={geo}"
     if secret:
-        # Adsterra-side sig uses the campaign_id as the signable payload.
-        sig = hmac.new(secret.encode(), campaign_id.encode(),
-                       hashlib.sha256).hexdigest()[:16]
+        sig = _derive_sig(secret, campaign_id)
         qs += f"&sig={sig}"
     return {"url": f"{base}?{qs}"}

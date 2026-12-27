@@ -79,9 +79,16 @@ def export_bundle() -> JSONResponse:
 async def import_bundle(file: UploadFile = File(...)) -> dict:
     """Load a bundle produced by /export. Settings and campaigns are
     overwritten; profiles are appended. Returns a report of what landed."""
+    # v0.12.107 — cap the upload so a 4 GB payload can't OOM the backend.
+    # 25 MB is comfortable for 5000 profiles + settings + campaigns.
+    _MAX_IMPORT_BYTES = 25 * 1024 * 1024
     try:
-        raw = await file.read()
+        raw = await file.read(_MAX_IMPORT_BYTES + 1)
+        if len(raw) > _MAX_IMPORT_BYTES:
+            raise HTTPException(413, "bundle too large (>25 MB)")
         bundle = json.loads(raw.decode("utf-8"))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, f"bad JSON: {e}")
 

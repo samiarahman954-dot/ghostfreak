@@ -71,10 +71,17 @@ def _safe(fn):
     return async_wrapper if asyncio.iscoroutinefunction(fn) else sync_wrapper
 
 
-# Dev convenience: when $GT_DISABLE_AUTH is set, auth is bypassed. For
-# production it stays enforced on every mutating endpoint.
+# Dev convenience: when $GT_DISABLE_AUTH is truthy, auth is bypassed.
+# v0.12.107 — only the explicit 1/true/yes/on values disable; earlier
+# builds accepted any non-empty string, which meant "GT_DISABLE_AUTH=0"
+# or "false" silently opened every mutating endpoint. Both were truthy
+# strings in Python.
+_AUTH_DISABLE_TRUTHY = {"1", "true", "yes", "on"}
+
+
 def _deps() -> list:
-    if os.environ.get("GT_DISABLE_AUTH"):
+    val = (os.environ.get("GT_DISABLE_AUTH") or "").strip().lower()
+    if val in _AUTH_DISABLE_TRUTHY:
         return []
     return [Depends(require_token)]
 
@@ -447,8 +454,16 @@ def traces_list(limit: int = 50, campaign_id: str | None = None) -> dict:
 @router.get("/traces/{session_id}/artifacts")
 @_safe
 def trace_artifacts(session_id: str) -> dict:
+    # v0.12.107 — validate session_id and resolve under trace_root() to
+    # kill the "/traces/..%2F..%2Fetc/artifacts" path-traversal lister.
+    import re
     from ghosttraffic.obs.traces import trace_root
-    root = trace_root() / session_id
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,128}", session_id):
+        raise HTTPException(400, "invalid session_id")
+    base = trace_root().resolve()
+    root = (base / session_id).resolve()
+    if base not in root.parents and root != base:
+        raise HTTPException(400, "path escape")
     if not root.exists():
         raise HTTPException(404, "no such trace dir")
     files = sorted(root.iterdir())

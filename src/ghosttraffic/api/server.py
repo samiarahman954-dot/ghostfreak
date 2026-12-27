@@ -183,14 +183,23 @@ def prometheus_metrics() -> str:
 @app.websocket("/ws/logs")
 async def ws_logs(ws: WebSocket) -> None:
     await ws.accept()
-    # Token enforcement for WS: expects ?token=... since browsers can't
-    # send Authorization on a WebSocket upgrade cleanly.
+    # v0.12.107 — WS auth hardening:
+    #   1. If the token store is empty (env + file both missing), REFUSE
+    #      instead of letting the connection through. Earlier builds
+    #      opened the WS when the file hadn't been written yet, so any
+    #      local process could tail backend logs (proxy sub-account
+    #      names, campaign ids, URLs with tokens).
+    #   2. Compare with hmac.compare_digest so a sibling local process
+    #      can't infer the token by timing short-circuit on !=.
+    import hmac as _hmac
     want = os.environ.get("GT_API_TOKEN") or _file_token()
-    if want:
-        got = ws.query_params.get("token", "")
-        if got != want:
-            await ws.close(code=4401)
-            return
+    if not want:
+        await ws.close(code=4401)
+        return
+    got = ws.query_params.get("token", "")
+    if not _hmac.compare_digest(got.encode(), want.encode()):
+        await ws.close(code=4401)
+        return
     q = await log_bus.subscribe()
     try:
         while True:

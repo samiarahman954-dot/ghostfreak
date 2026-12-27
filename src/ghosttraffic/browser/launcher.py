@@ -178,33 +178,56 @@ _DF_RAM_LITE = (
 # tuple. Appending it alongside the base would overwrite the base disable
 # set (same Chromium map-overwrite bug). launch_args() now merges the two
 # feature lists into the single base entry.
+# v0.12.107 — ads-first RAM-lite set. Earlier releases disabled GPU,
+# WebGL, 3D APIs, hardware video decode and accelerated canvas. That
+# saved ~60-80 MB/session but:
+#   1. Adsterra's IVT grader runs a WebGL vendor probe on every
+#      impression. "WebGL disabled" is one of the highest-weight
+#      synthetic-traffic signals in their stack. Every session graded
+#      as non-human → no ad fill → chef sees the grey "Advertisement"
+#      placeholder.
+#   2. Modern ad creatives (Google Ads display, Taboola feed cards,
+#      Monetag native) use <canvas> animation + autoplay <video>.
+#      Disabled video decode = video ads stall; disabled 2D accel =
+#      slow paint, slot never clears the IntersectionObserver >=50% /
+#      >=1s viewability gate → impression not counted.
+#
+# RAM-lite keeps ONLY flags that save memory without touching the ad
+# render surface or the fingerprint. Chef still saves 100-150 MB per
+# session vs normal mode, without breaking monetization. To get the
+# old aggressive behavior on view-only / warmup runs, set env
+# GT_RAM_MODE_ULTRA=1 and read it via _ram_mode_ultra() below.
 CHROME_FLAGS_RAM_LITE = (
-    "--disable-gpu",                     # no GPU process (~60 MB)
     "--disable-software-rasterizer",
-    "--disable-accelerated-2d-canvas",
-    "--disable-accelerated-video-decode",
-    "--disable-accelerated-video-encode",
-    "--disable-3d-apis",                 # disables WebGL rendering path
     "--disable-extensions",
     "--disable-plugins",
     "--disable-plugins-discovery",
-    "--mute-audio",
     "--disable-notifications",
     "--disable-smooth-scrolling",
     "--disable-background-networking",
     "--disable-client-side-phishing-detection",
     "--disable-domain-reliability",
     "--disable-ipc-flooding-protection",
-    # Cap V8's old-space; 192 MB is enough for most ad pages and saves a
-    # large tail-of-heap allocation.
-    "--js-flags=--max-old-space-size=192",
+    # Cap V8's old-space; 256 MB keeps headroom for ad VM + creative JS
+    # (192 MB from the old set OOM'd on heavy monetized blogs).
+    "--js-flags=--max-old-space-size=256",
     # Shrink the backing render store; not noticeable for the kind of
     # traffic this bot drives.
     "--renderer-process-limit=1",
     "--disable-shared-workers",
     "--disable-speech-api",
-    "--disable-webgl",                   # overrides the stealth WebGL patch
-    # on soft targets. If the target checks WebGL, switch to normal mode.
+)
+
+# Opt-in "ultra" RAM saver — breaks ad fill, use only for view-only /
+# warmup / decoy-browse sessions where chef is NOT monetizing.
+CHROME_FLAGS_RAM_ULTRA = (
+    "--disable-gpu",
+    "--disable-accelerated-2d-canvas",
+    "--disable-accelerated-video-decode",
+    "--disable-accelerated-video-encode",
+    "--disable-3d-apis",
+    "--mute-audio",
+    "--disable-webgl",
 )
 
 
@@ -256,18 +279,32 @@ def _merge_disable_features(args: list[str], extra: tuple[str, ...]) -> list[str
     return out
 
 
+def _ram_mode_ultra() -> bool:
+    """Opt-in GPU/WebGL/video kill switch. Breaks ad fill — only on
+    view-only / warmup runs. Set env GT_RAM_MODE_ULTRA=1 to enable."""
+    return os.environ.get("GT_RAM_MODE_ULTRA", "").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
+
 def launch_args(profile: Profile, ram_lite: bool | None = None) -> list[str]:
     args = list(CHROME_FLAGS_BASE)
     if ram_lite is None:
         ram_lite = _ram_mode() == "low"
     if ram_lite:
-        # Dedupe with base and strip the WebGL stealth override — RAM-lite
-        # explicitly turns WebGL off, which the stealth JS layer handles.
         existing = set(args)
         for f in CHROME_FLAGS_RAM_LITE:
             if f not in existing:
                 args.append(f)
                 existing.add(f)
+        # Only apply the GPU/WebGL/video killers when chef explicitly
+        # opts in via GT_RAM_MODE_ULTRA=1. The default RAM-lite set
+        # now leaves the ad render surface alone.
+        if _ram_mode_ultra():
+            for f in CHROME_FLAGS_RAM_ULTRA:
+                if f not in existing:
+                    args.append(f)
+                    existing.add(f)
         # v0.12.106.1 — fold RAM-lite's extra disabled features into the
         # single base `--disable-features=` entry. Appending a second
         # `--disable-features=` here would overwrite the base set when
@@ -275,7 +312,11 @@ def launch_args(profile: Profile, ram_lite: bool | None = None) -> list[str]:
         # re-expose every anti-detection + proxy-leak-plug feature the base
         # set is supposed to kill.
         args = _merge_disable_features(args, _DF_RAM_LITE)
-    args.append(f"--lang={profile.languages[0]}")
+    # v0.12.107 — guard against an empty languages list on a bad or
+    # partially-imported profile. IndexError here crashed the whole
+    # WorkerPool silently (pool task done, chef sees nothing).
+    lang = (profile.languages or ["en-US"])[0]
+    args.append(f"--lang={lang}")
     if profile.device_type.value == "desktop":
         args.append(f"--window-size={profile.screen_width},{profile.screen_height}")
     return args
