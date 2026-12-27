@@ -91,6 +91,21 @@ async def _lifespan(_: FastAPI):
                 detail={"url": "set via DATABASE_URL env"})
         except Exception:
             pass
+    # v0.12.110 — in-place column sync for existing SQLite DBs. When
+    # chef upgrades a v0.12.106/107/108 .exe to a v0.12.109+ build the
+    # pre-existing .ghosttraffic.db has the OLD schema. create_all()
+    # above only creates missing tables, not missing columns, so new
+    # queries (cookie_jar_seeded, consecutive_block_hits, …) fail
+    # with sqlite3.OperationalError. This ALTERs each missing column
+    # into place so the upgrade is seamless.
+    try:
+        from ghosttraffic.db.session import sync_schema_columns
+        added = sync_schema_columns()
+        if added:
+            log.info("schema sync: added %d columns: %s",
+                     len(added), ", ".join(added))
+    except Exception as e:
+        log.warning("schema column sync skipped: %r", e)
     # v0.12.109 — orphaned-session recovery. Any ProfileSession row with
     # started_at > 1h ago and no ended_at was mid-flight when the backend
     # crashed or the container died. Close them out as "orphaned" so
