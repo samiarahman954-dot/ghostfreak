@@ -39,13 +39,28 @@ class BrowserController:
         if ram_lite is None:
             ram_lite = os.environ.get("GT_RAM_MODE", "auto").lower() == "low"
         self.ram_lite = ram_lite
+        # v0.12.107 — default is OFF regardless of RAM mode. Earlier
+        # builds flipped the blocker to "balanced" whenever GT_RAM_MODE=low,
+        # a hidden coupling that stubbed ad-creative images (host not in
+        # AD_NETWORK_HOSTS) to 1x1 PNG → empty "Advertisement" slot.
+        # Chef sets GT_RESOURCE_BLOCK_MODE explicitly ("ad_safe" is the
+        # safest non-off mode for monetized runs).
         self.resource_block_mode = resource_block_mode or os.environ.get(
-            "GT_RESOURCE_BLOCK_MODE", "balanced" if ram_lite else "off",
+            "GT_RESOURCE_BLOCK_MODE", "off",
         )
 
     @asynccontextmanager
     async def session(self, profile: Profile,
-                      lease: ProxyLease | None = None) -> AsyncIterator[BrowserSession]:
+                      lease: ProxyLease | None = None,
+                      allow_hosts: list[str] | None = None,
+                      ) -> AsyncIterator[BrowserSession]:
+        """Open a stealth browser session.
+
+        `allow_hosts`: hostnames that pass the resource blocker untouched
+        (images/fonts/media). The target site MUST be here or its ad slots
+        render empty — the blocker stubs images to 1x1 PNG, which kills
+        creatives served from the publisher CDN.
+        """
         fp = derive(profile)
         init_js = build_init_script(profile, fp)
         stored_state = self.store.load(str(profile.id))
@@ -69,10 +84,12 @@ class BrowserController:
             # "Chromium brand under Safari UA" as a bot tell.
             await sec_ch_ua_stripper.install(ctx, profile)
             # Block heavy resources on every request after context setup so
-            # the init script still fires on the main doc.
+            # the init script still fires on the main doc. Target hosts
+            # are always whitelisted: their images are the ad creatives.
             if self.resource_block_mode and self.resource_block_mode != "off":
                 await resource_blocker.install(
                     ctx, mode=self.resource_block_mode,
+                    allow_hosts=allow_hosts or [],
                 )
             page: Page = await ctx.new_page()
             # v0.12.95: pre-seed cursor position inside viewport before any

@@ -10,6 +10,11 @@ class CircuitState:
     err: int = 0
     opened_at: float = 0.0
     cooldown_seconds: float = 0.0
+    # v0.12.107 — a probing flag so only ONE caller is admitted during
+    # the half-open window. Earlier builds returned True unconditionally
+    # once cooldown expired, so a concurrency=N pool fired N probes at
+    # the same time and a single failure could triple the cooldown.
+    probing: bool = False
 
 
 class CircuitBreaker:
@@ -39,14 +44,20 @@ class CircuitBreaker:
         st = self._state(provider, country)
         if st.opened_at == 0.0:
             return True
-        if time.time() - st.opened_at >= st.cooldown_seconds:
-            # half-open — allow one probe
-            return True
-        return False
+        # Still in cooldown → blocked.
+        if time.time() - st.opened_at < st.cooldown_seconds:
+            return False
+        # Half-open window reached. Admit exactly ONE prober; others
+        # bounce until record() clears or re-opens the circuit.
+        if st.probing:
+            return False
+        st.probing = True
+        return True
 
     def record(self, provider: str, country: str, ok: bool) -> None:
         st = self._state(provider, country)
         was_open = st.opened_at > 0.0
+        was_probing = st.probing
 
         if ok:
             st.ok += 1
@@ -54,6 +65,7 @@ class CircuitBreaker:
                 # probe success — close
                 st.opened_at = 0.0
                 st.cooldown_seconds = 0.0
+                st.probing = False
                 st.ok = 1
                 st.err = 0
             return
@@ -65,7 +77,11 @@ class CircuitBreaker:
                                       max(self.base_cooldown,
                                           st.cooldown_seconds * 2))
             st.opened_at = time.time()
+            st.probing = False
             return
+        # (unreachable now that was_probing is only true in the branch
+        # above, but kept as a guard for future refactors.)
+        _ = was_probing
 
         total = st.ok + st.err
         if total >= self.window:

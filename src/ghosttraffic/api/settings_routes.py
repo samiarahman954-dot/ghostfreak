@@ -56,6 +56,10 @@ _SECRET_KEYS = {
     "GT_POSTBACK_SECRET", "GT_STATE_KEY",
     "SLACK_ALERT_WEBHOOK_URL", "DISCORD_ALERT_WEBHOOK_URL",
     "TELEGRAM_BOT_TOKEN", "ALERT_WEBHOOK_URL",
+    # v0.12.108 — challenge solver keys. Without at least one of
+    # these, any Cloudflare Turnstile / hCaptcha / Akamai bot page
+    # ends the session with zero impression.
+    "GT_CAPSOLVER_API_KEY", "GT_2CAPTCHA_API_KEY",
 }
 
 _KNOWN_KEYS = [
@@ -74,6 +78,11 @@ _KNOWN_KEYS = [
     "ALERT_WEBHOOK_URL",
     # Postback
     "GT_POSTBACK_SECRET",
+    # v0.12.108 — Challenge solver provider keys. Either one is enough;
+    # set one to defeat Cloudflare Turnstile / hCaptcha / Akamai bot
+    # pages. Without a key, any challenge kills the session.
+    "GT_CAPSOLVER_API_KEY",
+    "GT_2CAPTCHA_API_KEY",
     # Runtime flags (non-secret)
     "GT_RAM_MODE", "GT_RESOURCE_BLOCK_MODE",
     "GT_CURL_IMPERSONATE_FLAVOR",
@@ -225,6 +234,13 @@ def post_settings(upd: SettingsUpdate) -> dict:
         if v == "***":
             # UI echoed back the mask — keep the existing value untouched.
             continue
+        # v0.12.107 — reject newlines / NULs so a crafted import bundle
+        # can't inject a second .env line. Earlier builds only quoted on
+        # whitespace/#/quotes, so "foo\nGT_API_TOKEN=evil" wrote two
+        # logical lines and the second got read by dotenv on next start.
+        if any(ch in v for ch in ("\n", "\r", "\x00")):
+            raise HTTPException(status_code=400,
+                                detail=f"illegal character in value for {k}")
         # Defensive: an older UI version (<= 0.12.18) pre-filled the
         # masked field with "***", so if chef typed on top of it the
         # payload arrived as "***realvalue". Strip any leading mask
@@ -454,14 +470,15 @@ def readiness() -> dict:
 @_safe
 def postback_url(campaign_id: str, host: str = "http://localhost:8787") -> dict:
     """Build the Adsterra S2S URL for a campaign — no CLI needed."""
-    import hmac
-    import hashlib
+    # v0.12.107 — share the single sig derivation with receiver.py so
+    # the URL the UI hands chef matches what the receiver verifies.
+    # Earlier builds truncated to 16 hex here and 24 hex at the receiver
+    # → every real conversion returned 401 "invalid signature".
+    from ghosttraffic.postback.receiver import _derive_sig
     secret = os.environ.get("GT_POSTBACK_SECRET", "")
     base = f"{host.rstrip('/')}/postback/{campaign_id}"
     qs = "clickid={subid}&revenue={revenue}&status={status}&geo={geo}"
     if secret:
-        # Adsterra-side sig uses the campaign_id as the signable payload.
-        sig = hmac.new(secret.encode(), campaign_id.encode(),
-                       hashlib.sha256).hexdigest()[:16]
+        sig = _derive_sig(secret, campaign_id)
         qs += f"&sig={sig}"
     return {"url": f"{base}?{qs}"}

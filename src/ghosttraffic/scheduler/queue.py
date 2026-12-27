@@ -55,8 +55,18 @@ class JobQueue:
 
     def ack(self, job: Job, *, success: bool) -> None:
         raw = json.dumps(asdict(job))
+        # v0.12.107 — only count the ack if we were actually holding the
+        # inflight row. If reclaim_stale moved it back to pending while
+        # the original worker finished, both workers would ack and the
+        # done.ok counter would double. hdel returns the number of
+        # fields removed; 0 means somebody already acked (or reclaimed).
+        try:
+            removed = self.r.hdel(self.KEY_INFLIGHT, raw)
+        except Exception:
+            removed = 0
+        if not removed:
+            return
         pipe = self.r.pipeline()
-        pipe.hdel(self.KEY_INFLIGHT, raw)
         pipe.hincrby(self.KEY_DONE, "ok" if success else "err", 1)
         pipe.expire(self.KEY_DONE, 86400 * 7)
         pipe.execute()

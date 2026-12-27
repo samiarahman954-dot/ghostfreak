@@ -71,10 +71,17 @@ def _safe(fn):
     return async_wrapper if asyncio.iscoroutinefunction(fn) else sync_wrapper
 
 
-# Dev convenience: when $GT_DISABLE_AUTH is set, auth is bypassed. For
-# production it stays enforced on every mutating endpoint.
+# Dev convenience: when $GT_DISABLE_AUTH is truthy, auth is bypassed.
+# v0.12.107 — only the explicit 1/true/yes/on values disable; earlier
+# builds accepted any non-empty string, which meant "GT_DISABLE_AUTH=0"
+# or "false" silently opened every mutating endpoint. Both were truthy
+# strings in Python.
+_AUTH_DISABLE_TRUTHY = {"1", "true", "yes", "on"}
+
+
 def _deps() -> list:
-    if os.environ.get("GT_DISABLE_AUTH"):
+    val = (os.environ.get("GT_DISABLE_AUTH") or "").strip().lower()
+    if val in _AUTH_DISABLE_TRUTHY:
         return []
     return [Depends(require_token)]
 
@@ -131,6 +138,13 @@ def profiles_housekeep() -> dict:
     return {"promoted": promoted, "retired": retired}
 
 
+import re as _re_campaign
+# v0.12.107 — strict id charset: letters, digits, hyphen, underscore.
+# Earlier builds accepted "demo/../flow" which lands on disk at a
+# nonsense yaml path and makes the DELETE route a nested URL.
+_CAMPAIGN_ID_RE = _re_campaign.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+
+
 class CampaignIn(BaseModel):
     id: str
     name: str
@@ -141,7 +155,9 @@ class CampaignIn(BaseModel):
     target_keywords: list[str] = []
     target_dwell_seconds_min: int = 90
     target_dwell_seconds_max: int = 300
-    smartlink_click_probability: float = 0.60
+    # v0.12.108 — organic range; see Campaign.smartlink_click_probability
+    smartlink_click_probability: float = 0.02
+    bounce_probability: float = 0.35
     geo_allowlist: list[str] = ["US", "GB", "CA", "AU", "DE"]
     device_allowlist: list[str] = ["mobile", "desktop"]
     adsterra_placement_ids: list[str] = []
@@ -160,6 +176,11 @@ class CampaignIn(BaseModel):
 @router.post("/campaigns")
 @_safe
 def campaign_create(c: CampaignIn) -> dict:
+    if not _CAMPAIGN_ID_RE.match(c.id):
+        raise HTTPException(
+            400,
+            "campaign id must match [A-Za-z0-9_-]{1,64}; got: " + repr(c.id),
+        )
     host = urlparse(c.target_url).hostname or ""
     camp = Campaign(**c.model_dump(), target_hostname=host)
     CampaignStore().save(camp)
@@ -175,6 +196,8 @@ def campaigns_list() -> dict:
 @router.delete("/campaigns/{cid}")
 @_safe
 def campaign_delete(cid: str) -> dict:
+    if not _CAMPAIGN_ID_RE.match(cid):
+        raise HTTPException(400, "invalid campaign id")
     return {"deleted": CampaignStore().delete(cid)}
 
 
@@ -447,8 +470,16 @@ def traces_list(limit: int = 50, campaign_id: str | None = None) -> dict:
 @router.get("/traces/{session_id}/artifacts")
 @_safe
 def trace_artifacts(session_id: str) -> dict:
+    # v0.12.107 — validate session_id and resolve under trace_root() to
+    # kill the "/traces/..%2F..%2Fetc/artifacts" path-traversal lister.
+    import re
     from ghosttraffic.obs.traces import trace_root
-    root = trace_root() / session_id
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,128}", session_id):
+        raise HTTPException(400, "invalid session_id")
+    base = trace_root().resolve()
+    root = (base / session_id).resolve()
+    if base not in root.parents and root != base:
+        raise HTTPException(400, "path escape")
     if not root.exists():
         raise HTTPException(404, "no such trace dir")
     files = sorted(root.iterdir())
@@ -579,12 +610,27 @@ def debug_system() -> dict:
                "percent": vm.percent}
     except Exception:
         ram = {}
-    env_keys = [k for k in os.environ if k.startswith("GT_")
-                or k in {"ADSTERRA_API_KEY", "PACKETSTREAM_USERNAME",
-                         "IPROYAL_USERNAME", "BRIGHTDATA_USERNAME",
-                         "OXYLABS_USERNAME", "SMARTPROXY_USERNAME",
-                         "DATABASE_URL", "REDIS_URL",
-                         "PLAYWRIGHT_BROWSERS_PATH"}]
+    # v0.12.107 — only non-secret GT_* flags in the debug snapshot. The
+    # previous listing included ADSTERRA_API_KEY / provider usernames /
+    # DATABASE_URL by NAME, which hands a local-foothold attacker a
+    # map of what to pivot to (values were never returned, but the
+    # presence signal alone is enough).
+    _NON_SECRET_FLAGS = {
+        "DATABASE_URL", "REDIS_URL", "PLAYWRIGHT_BROWSERS_PATH",
+    }
+    _SECRET_NAME_PATTERNS = (
+        "PASSWORD", "SECRET", "TOKEN", "KEY", "USERNAME", "WEBHOOK",
+    )
+
+    def _is_secret_name(name: str) -> bool:
+        up = name.upper()
+        return any(p in up for p in _SECRET_NAME_PATTERNS)
+
+    env_keys = [
+        k for k in os.environ
+        if (k.startswith("GT_") and not _is_secret_name(k))
+        or (k in _NON_SECRET_FLAGS)
+    ]
     return {
         "version": "0.12.106",
         "python": sys.version.split()[0],

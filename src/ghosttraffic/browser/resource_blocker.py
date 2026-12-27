@@ -28,7 +28,16 @@ _PIXEL = (
 
 MODES: dict[str, set[str]] = {
     "off":      set(),
-    "balanced": {"image", "media", "font"},
+    # v0.12.107 — removed "image" from balanced. Blocking images on the
+    # publisher page (even stubbed to 1x1 PNG) kills ad creatives whose
+    # host is not in AD_NETWORK_HOSTS (rotating creative CDNs). Media +
+    # fonts still save ~35-215 MB per session without touching ad fill.
+    "balanced": {"media", "font"},
+    # ad_safe: only kill third-party media (video autoplay). Keeps every
+    # font and image through — safest mode for ad-revenue sessions.
+    "ad_safe":  {"media"},
+    # aggressive: original heavy-block. Use ONLY on view-only campaigns
+    # where ad revenue is not the goal (warmup, trust-build runs).
     "aggressive": {"image", "media", "font", "stylesheet", "other"},
 }
 

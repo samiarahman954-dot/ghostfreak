@@ -191,12 +191,32 @@ class ProfileVault:
             except Exception:
                 return 0.0
         pool.sort(key=_r_score, reverse=True)
-        row = pool[0]
 
-        row.locked_by = worker_id
-        row.locked_until = lock_until
-        self.s.flush()
-        return row
+        # v0.12.107 — atomic claim with conditional UPDATE. On SQLite the
+        # earlier dialect-gated with_for_update(skip_locked=True) was a
+        # no-op and two workers could claim the same profile → identical
+        # fingerprint running on two proxy IPs within seconds, which is
+        # the loudest bot signal Adsterra's IVT grader eats.
+        # Walk the ranked pool, try to claim each row with a WHERE that
+        # fails if someone already locked it. Commit immediately so the
+        # claim is visible to concurrent workers.
+        for row in pool:
+            res = self.s.execute(
+                update(Profile)
+                .where(and_(
+                    Profile.id == row.id,
+                    or_(Profile.locked_until.is_(None),
+                        Profile.locked_until < now),
+                ))
+                .values(locked_by=worker_id, locked_until=lock_until)
+                .execution_options(synchronize_session=False)
+            )
+            if res.rowcount == 1:
+                self.s.commit()
+                claimed = self.s.get(Profile, row.id)
+                if claimed is not None:
+                    return claimed
+        return None
 
     def release(self, pid: uuid.UUID, *, success: bool,
                 ip_used: str | None = None, asn: str | None = None,

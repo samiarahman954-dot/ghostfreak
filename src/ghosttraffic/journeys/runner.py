@@ -97,6 +97,27 @@ class JourneyRunner:
         reached_target = False
         camp = self.campaign
 
+        # v0.12.108 — bounce injection. Real publisher traffic has
+        # 30-55% of visitors who bounce: land → look for <15 seconds →
+        # leave, with no click. Previously every session completed its
+        # full journey (scroll, hover, intent sim, smartlink) → 100%
+        # engagement-rate shape, which is the loudest non-organic
+        # pattern on Adsterra's own publisher-dashboard analytics.
+        # Picks a "bounce" verdict here, then after the entry step
+        # lands on the target host the runner exits after a short
+        # dwell with NO interaction beyond a scroll or two.
+        bounce_prob = float(getattr(camp, "bounce_probability", 0.35)
+                            if camp else 0.35)
+        self._is_bounce = self._rng.random() < bounce_prob
+        if self._is_bounce:
+            try:
+                from ghosttraffic.obs.debug import activity as _act
+                _act("session.bounce",
+                     session=str(self.session_id)[:8],
+                     prob=round(bounce_prob, 3))
+            except Exception:
+                pass
+
         # v0.12.88 — trust warmup: visit Google homepage once before
         # any entry step, so the session carries real google cookies +
         # TLS tickets. Enterprise bot filters weight "entry cycle"
@@ -340,14 +361,28 @@ class JourneyRunner:
                         rng=self._rng,
                     ))
                     try:
-                        dwelled = await on_target(
-                            actor,
-                            min_seconds=step.payload["min_seconds"],
-                            max_seconds=step.payload["max_seconds"],
-                            rng=self._rng,
-                            hover_selector=pick_hover_target(self._rng)
-                                           if camp and camp.view_only_mode else None,
-                        )
+                        # v0.12.108 — bounce short-circuit. 3-14 s on
+                        # target, one scroll, no clicks, no intent sim.
+                        # Produces the "bounce visitor" shape real
+                        # publisher traffic has.
+                        if getattr(self, "_is_bounce", False):
+                            bdur = self._rng.uniform(3.0, 14.0)
+                            await actor.page.wait_for_timeout(500)
+                            try:
+                                await actor.scroll(self._rng.uniform(150, 400))
+                            except Exception:
+                                pass
+                            await actor.page.wait_for_timeout(bdur * 1000)
+                            dwelled = bdur
+                        else:
+                            dwelled = await on_target(
+                                actor,
+                                min_seconds=step.payload["min_seconds"],
+                                max_seconds=step.payload["max_seconds"],
+                                rng=self._rng,
+                                hover_selector=pick_hover_target(self._rng)
+                                               if camp and camp.view_only_mode else None,
+                            )
                     finally:
                         idle_task.cancel()
                         try:
@@ -420,6 +455,13 @@ class JourneyRunner:
                         if self.trace:
                             self.trace.step(step.label, "skip",
                                              {"reason": "view_only_mode"})
+                        continue
+                    # v0.12.108 — bounce sessions never click. See
+                    # bounce-injection block in run() preamble.
+                    if getattr(self, "_is_bounce", False):
+                        if self.trace:
+                            self.trace.step(step.label, "skip",
+                                             {"reason": "bounce_session"})
                         continue
                     ok = await click_smartlink(
                         actor,
